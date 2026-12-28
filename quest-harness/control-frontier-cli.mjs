@@ -50,7 +50,7 @@ function digest(artifact, link) {
 }
 
 /** Read-only adapter; the verifier refuses missing and conflicting digest inputs. */
-export async function readScopedControlFrontier(operator, domain) {
+export async function readScopedControlFrontier(operator, domain, { maxControls = 250, controlAfterKey = '' } = {}) {
   const parsed = normalizeDomain(domain);
   const config = { ...operator.surreal };
   if (!config.password) throw new Error('SurrealDB password is required');
@@ -102,7 +102,8 @@ export async function readScopedControlFrontier(operator, domain) {
   });
   return deriveControlFrontier({ origin: parsed.origin,
     evidenceRoot: operator.browser?.evidenceRoot,
-    observations: observationInputs, interactions: interactionInputs });
+    observations: observationInputs, interactions: interactionInputs,
+    maxControls, controlAfterKey });
 }
 
 async function main() {
