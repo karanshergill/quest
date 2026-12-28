@@ -94,7 +94,7 @@ try {
     jobId, caseIds: ['fixture.view1'], evidenceRoot: temp,
     allowedOrigin: 'https://fixture.invalid', requireManifest: true };
   const presence = await recordMapPresence(config, {
-    ...manifest, screenId: 'fixture', stateSlug: 'fixture_empty',
+    ...manifest, screenId: 'fixture', stateSlug: 'fixture-empty',
     stateName: 'Fixture empty state',
   });
   await recordMapCaseProgress(config,
