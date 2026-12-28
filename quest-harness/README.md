@@ -216,8 +216,11 @@ SurrealDB, and the existing evidence directory. `maxCasesPerReviewGoal` in the
 private operator file defaults to four. The case reviewer sees verified hashes
 and a redacted snapshot excerpt. A successful review records an exact
 one-observation `map_records` pair, `quest-case-reviewer`, and a narrow reason.
-An inconclusive child leaves the case open. The handoff export includes this
-reason and flags a reconciled case for revalidation if its exact accepted claim
-or capture artifacts no longer match. The audit is a warning, not an automatic
+An inconclusive child leaves the case open. A queue with no eligible cases
+performs zero delegations and zero writes, even if the scope contains accepted
+claims. In the current pilot, cases commonly have multiple observations or
+interactions, and one-state presence alone cannot satisfy their contracts.
+The handoff export includes this reason and flags a reconciled case for
+revalidation if its exact accepted claim or capture artifacts no longer match. The audit is a warning, not an automatic
 status downgrade. Additional explicit case contracts are required for
 transitions, form steps, and complete workflows.
