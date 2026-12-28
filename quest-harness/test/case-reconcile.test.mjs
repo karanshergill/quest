@@ -91,4 +91,13 @@ test('case reconciliation uses exact visible anchor and atomic standing guards',
     { ...args, visibleQuote: 'Something not shown in capture' },
     { inspectClaim: async () => structuredClone(review) }), /anchor is absent/);
   assert.equal(bad.statements.some((query) => query.includes('UPDATE ONLY ' + caseId)), false);
+  await assert.rejects(() => reconcilePresenceCase(config(inspectionReplies()),
+    { ...args, visibleQuote: '[email]' },
+    { inspectClaim: async () => ({ ...structuredClone(review),
+      previews: [{ ...review.previews[0], snapshot: 'heading [email] shown' }] }) }),
+  /anchor is absent/);
+  await assert.rejects(() => reconcilePresenceCase(config(inspectionReplies()),
+    { ...args, scopeStatement: 'Observed presence of Amendments empty state for secret@example.com' },
+    { inspectClaim: async () => structuredClone(review) }),
+  /private values/);
 });
