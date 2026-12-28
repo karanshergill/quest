@@ -105,6 +105,10 @@ test('frontier includes only the declared origin and strips arbitrary URL values
   assert.equal(inventory.bootstrapNeeded, true);
   assert.equal(inventory.frontier.observationsTotal, 1);
   assert.equal(inventory.frontier.interactionsTotal, 1);
+  assert.equal(inventory.frontier.controls.observedStateCount, 1);
+  assert.deepEqual(inventory.frontier.controls.unrepresentedObservedStates,
+    { count: 1, sample: [inventory.frontier.states[0].key], more: false });
+  assert.equal(inventory.frontier.controls.truncated, true);
   assert.match(inventory.frontier.states[0].key,
     /^\/profile\/:path_[a-f0-9]{10}\?tab=availability$/);
   assert.equal(JSON.stringify(inventory.frontier).includes('jane-doe'), false);
