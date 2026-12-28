@@ -62,6 +62,21 @@ export function boundRecentEvidence(observations, interactions, limit = 200) {
       interactions: Math.max(0, interactions.length - limit) } };
 }
 
+/** Keep both capture and receipt reads inside one frozen evidence boundary. */
+export function scopedEvidenceStatements(context, snapshotCutoff = null) {
+  const frozen = snapshotCutoff ? ` AND observed_at <= d'${snapshotCutoff}'` : '';
+  return {
+    selected: [
+      `SELECT id, source_id, address_shown FROM ui_observation WHERE context = ${context}${frozen} ORDER BY observed_at DESC LIMIT 201`,
+      `SELECT id, source_id, before, after FROM interaction_occurrence WHERE context = ${context}${frozen} ORDER BY observed_at DESC LIMIT 201`,
+    ],
+    deferred: snapshotCutoff ? [
+      `SELECT id FROM ui_observation WHERE context = ${context} AND observed_at > d'${snapshotCutoff}' LIMIT 1`,
+      `SELECT id FROM interaction_occurrence WHERE context = ${context} AND observed_at > d'${snapshotCutoff}' LIMIT 1`,
+    ] : null,
+  };
+}
+
 /** Read-only adapter; the verifier refuses missing and conflicting digest inputs. */
 export async function readScopedControlFrontier(operator, domain, { maxControls = 250,
   controlAfterKey = '', snapshotCutoff = null } = {}) {
@@ -79,15 +94,12 @@ export async function readScopedControlFrontier(operator, domain, { maxControls 
        Date.parse(snapshotCutoff) > Date.now() + 60_000)) {
     throw new Error('Invalid frozen evidence cutoff');
   }
-  const frozen = snapshotCutoff ? ` AND observed_at <= d'${snapshotCutoff}'` : '';
-  const [observationRows, interactionRows] = await sql(config, [
-    `SELECT id, source_id, address_shown FROM ui_observation WHERE context = ${context}${frozen} ORDER BY observed_at DESC LIMIT 201`,
-    `SELECT id, source_id, before, after FROM interaction_occurrence WHERE context = ${context}${frozen} ORDER BY observed_at DESC LIMIT 201`,
-  ].join(';\n') + ';');
-  const deferred = snapshotCutoff ? await sql(config, [
-    `SELECT id FROM ui_observation WHERE context = ${context} AND observed_at > d'${snapshotCutoff}' LIMIT 1`,
-    `SELECT id FROM interaction_occurrence WHERE context = ${context} AND observed_at > d'${snapshotCutoff}' LIMIT 1`,
-  ].join(';\n') + ';') : [[], []];
+  const statements = scopedEvidenceStatements(context, snapshotCutoff);
+  const [observationRows, interactionRows] = await sql(config,
+    statements.selected.join(';\\n') + ';');
+  const deferred = statements.deferred
+    ? await sql(config, statements.deferred.join(';\\n') + ';')
+    : [[], []];
   const newerEvidenceDeferred = deferred.some((rows) => Array.isArray(rows) && rows.length > 0);
   const bounded = boundRecentEvidence(observationRows, interactionRows);
   const { observations, interactions, sourceTruncated } = bounded;
