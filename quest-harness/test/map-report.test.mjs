@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import test from 'node:test';
+import { renderMapReport, verifyHandoff } from '../map-report.mjs';
+
+function fixture() {
+  const body = {
+    format: 'quest.black-box.handoff.v1', domain: 'fixture.example',
+    origin: 'https://fixture.example', application: 'application:fixture',
+    environment: 'environment:fixture', context: 'observation_context:fixture',
+    scope: 'mapping_scope:fixture',
+    boundary: { identity: 'unknown', completeness: 'not asserted' },
+    inventory: {
+      total: 1, counts: { reconciled: 0, observed_unmapped: 1 },
+      checkMap: { number: 0, rulesChecked: 51 }, gaps: { number: 3,
+        sample: [{ kind: 'candidate_claim', id: 'claim:presence' }] },
+      claimStanding: { active: 0, candidate: 1 },
+      cases: [{ id: 'coverage_case:entry', sourceId: 'home.amendments-empty',
+        area: 'home', label: 'Private person secret@example.com',
+        status: 'observed_unmapped', evidenceRefs: ['ui_observation:first',
+          'interaction_occurrence:open'], mapRecords: [] }],
+      frontier: { controls: { status: 'verified_leads', routeCount: 1,
+        observationsScanned: 2, observationsVerified: 2,
+        ambiguousInteractionCount: 1, unparsedCaptureCount: 0, truncated: true,
+        failures: { count: 0 }, routes: [{ key: '/home', controlCount: 14,
+          controlsTruncated: true, controls: [{ key: 'a'.repeat(20),
+            role: 'button', label: 'Private person secret@example.com',
+            riskHint: 'unknown_effect', evidenceIds: ['ui_observation:first'] }] }] } },
+    },
+    definitions: { features: [], screens: [], states: [], actions: [] },
+    graph: { instanceOf: [], hasScreen: [], offers: [], leadsTo: [] },
+    observations: [{ id: 'ui_observation:first', routeKey: '/home', linkedToCase: true },
+      { id: 'ui_observation:second', routeKey: '/profile?tab=resume', linkedToCase: false }],
+    interactions: [{ id: 'interaction_occurrence:open', before: 'ui_observation:first',
+      after: 'ui_observation:second', summary: 'Private person', linkedToCase: true }],
+    captures: [], artifacts: [{ id: 'artifact:tree', status: 'verified',
+      relativePath: 'private-person.snapshot.txt' }],
+    claims: [{ id: 'claim:presence', standing: 'candidate', evidenceRefs: ['ui_observation:first'] }],
+    reviewDecisions: [{ id: 'quest_review_decision:one', subject: 'claim:presence',
+      outcome: 'inconclusive', reason: 'Private person secret@example.com',
+      evidenceVerified: false, evidenceRefs: ['ui_observation:first'],
+      verificationIssue: 'missing_quote' }],
+    audit: { linkedObservations: 1, unlinkedObservations: 1,
+      linkedInteractions: 1, unlinkedInteractions: 0,
+      evidenceReferencesComplete: true, artifactStatus: { verified: 1 },
+      independentReview: 'partial recorded claim review',
+      claimReview: { activeByReviewer: 0, declined: 0, inconclusive: 1,
+        candidatesRemaining: 1 }, networkEvidence: { status: 'no_scoped_metadata',
+        verifiedArtifacts: 0 } },
+  };
+  return { ...body, fingerprintSha256: createHash('sha256')
+    .update(JSON.stringify(body)).digest('hex') };
+}
+
+test('human report traces scoped cases and leads without private labels or raw captures', () => {
+  const report = renderMapReport(fixture());
+  assert.match(report, /home\.amendments-empty/);
+  assert.match(report, /\/profile\?tab=resume/);
+  assert.match(report, /unknown_effect/);
+  assert.match(report, /Frontier truncated: yes/);
+  assert.match(report, /inconclusive/);
+  assert.match(report, /coverage is not asserted/i);
+  assert.doesNotMatch(report, /secret@example\.com|Private person|private-person\.snapshot/);
+  assert.doesNotMatch(report, /missing_quote.*Private/);
+});
+
+test('modified or foreign handoff is refused before rendering', () => {
+  const input = fixture();
+  input.inventory.cases[0].status = 'reconciled';
+  assert.throws(() => verifyHandoff(input), /fingerprint mismatch/);
+  const other = fixture();
+  other.origin = 'https://other.example';
+  other.fingerprintSha256 = createHash('sha256')
+    .update(JSON.stringify((({ fingerprintSha256, ...body }) => body)(other)))
+    .digest('hex');
+  assert.throws(() => renderMapReport(other), /Unexpected handoff origin/);
+});
