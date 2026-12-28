@@ -1,0 +1,53 @@
+# Optional Caido transport evidence
+
+The user-facing mapping input remains exact domains. This adapter reads the
+currently open Caido project through the official `@caido/sdk-client` request
+list API. It does not replay requests or modify Caido. A local Caido instance,
+an open project, and a private PAT are operational prerequisites; the mapper
+does not assume Caido is running or that its traffic came from the mapper tab.
+
+Add the following private operator settings on the VPS (never commit them):
+
+```json
+{
+  "caido": {
+    "url": "http://127.0.0.1:8080",
+    "patFile": "/private/path/caido-pat",
+    "projectKey": "stable-current-caido-project-id",
+    "maxRequests": 200
+  }
+}
+```
+
+Install the official SDK in the VPS harness environment, then use a dry run:
+
+```sh
+npm install --no-save @caido/sdk-client@0.6.0
+node caido-network-cli.mjs --domain work.mercor.com
+node caido-network-cli.mjs --domain work.mercor.com --apply
+```
+
+The Caido query uses exact `req.host.eq`, disables raw request/response bytes,
+and caps pagination at 500 rows. Each row is checked again for exact HTTPS host
+and port 443. The private evidence artifact contains only method, status,
+timestamp, opaque Caido request/response IDs, path shape, query **names**,
+and source/alteration labels. No headers, cookies, bodies, query values, or
+path segment values are copied. SHA-256 digests and `captured_in` connect the
+artifact to an unclassified network occurrence in a separate unknown
+environment/identity context. No endpoint, operation, permission, outcome,
+browser job, or active claim is inferred. A reviewer who needs the original
+request must inspect the identified request in the authorized Caido project.
+
+The importer will not create a new application/scope. It reuses the exact
+domain's existing autonomous Quest scope. Dry-run counts and explicit skipped
+and truncated counts help detect missing capture coverage. In particular,
+Caido's project history can contain other accounts or replay traffic; no
+browser correlation is asserted. A future browser/proxy join needs a recorded
+correlation marker or independently checked timing and context, not a shared
+domain alone.
+
+Official API reference:
+
+- https://developer.caido.io/client-sdk/guides/extract_requests.html
+- https://developer.caido.io/client-sdk/guides/base_setup.html
+- https://docs.caido.io/app/reference/httpql
