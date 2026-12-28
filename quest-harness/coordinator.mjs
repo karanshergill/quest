@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createBrowserExtension } from "./mapper-browser.mjs";
+import { createInterceptorBrowserExtension } from "./mapper-interceptor.mjs";
 import { createMapperExtension } from "./mapper-db.mjs";
 import { createTransitionExtension } from "./mapper-transition.mjs";
 
@@ -28,6 +29,9 @@ Do not call the same job twice to obtain a more favorable answer.`;
 export const MAPPER_INSTRUCTIONS = `You are the Quest mapper. Work only within the job's target,
 account context, and case queue. First call read_map_context for the job's scope and case
 queue, and use its existing states, claims, and gaps to choose the next bounded slice.
+Treat raw definitions and candidate or withdrawn claims as unverified; only active
+supported definitions in the matching account context count as mapped knowledge.
+Definition standing alone does not prove a state in the current account context.
 Do not browse or write until that read succeeds. Use the browser tools to observe the live
 UI and save raw captures. Use list_scoped_links to discover visible navigation. Then use
 record_map_presence to link captures, observations, states, and candidate claims in
@@ -132,12 +136,15 @@ export async function runMappingJob(config, { models } = {}) {
   const providerModels = models ?? await ModelRuntime.create();
   const mapperModel = config.model ?? { provider: "openai", modelId: process.env.QUEST_MODEL_ID };
   if (!mapperModel?.provider || !mapperModel?.modelId) throw new Error("A model is required");
-  const browser = createBrowserExtension(config.browser);
+  const browser = config.browser.interceptor
+    ? createInterceptorBrowserExtension({ ...config.browser, jobId: job.jobId })
+    : createBrowserExtension(config.browser);
   const mappingConfig = {
     ...config.surreal,
     jobId: job.jobId,
     evidenceRoot: config.browser.evidenceRoot,
     allowedOrigin: new URL(job.target).origin,
+    requireManifest: Boolean(config.browser.interceptor),
   };
   const db = createMapperExtension(mappingConfig);
   const transition = createTransitionExtension(mappingConfig);
