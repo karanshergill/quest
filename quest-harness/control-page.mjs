@@ -1,0 +1,79 @@
+import { Buffer } from 'node:buffer';
+import { readScopedControlFrontier } from './control-frontier-cli.mjs';
+
+const HEX = /^[a-f0-9]{64}$/;
+const KEY = /^[a-f0-9]{20}$/;
+const PAGE_SIZE = 12;
+
+function parseToken(token, domain, routeKey) {
+  if (token === 'start') return { afterKey: '', fingerprint: null };
+  if (typeof token !== 'string' || token.length > 900 ||
+      !/^[A-Za-z0-9_-]+$/.test(token)) throw new Error('Invalid control page token');
+  let value;
+  try {
+    value = JSON.parse(Buffer.from(token, 'base64url').toString('utf8'));
+  } catch { throw new Error('Invalid control page token'); }
+  if (value?.v !== 1 || value.domain !== domain || value.routeKey !== routeKey ||
+      !HEX.test(value.fingerprint ?? '') ||
+      (value.afterKey !== '' && !KEY.test(value.afterKey ?? ''))) {
+    throw new Error('Control page token belongs to another route or scope');
+  }
+  return value;
+}
+
+function token(domain, routeKey, afterKey, fingerprint) {
+  return Buffer.from(JSON.stringify({ v: 1, domain, routeKey, afterKey, fingerprint }))
+    .toString('base64url');
+}
+
+/** A stable key cursor is bound to the exact verified control fingerprint.
+ * A changing frontier requires a fresh start rather than silently skipping leads.
+ */
+export async function readVerifiedControlPage({
+  operator, domain, routeKey, pageToken = 'start',
+  readFrontier = readScopedControlFrontier,
+}) {
+  if (!operator || typeof domain !== 'string' || typeof routeKey !== 'string' ||
+      !routeKey.startsWith('/') || routeKey.startsWith('//') || routeKey.length > 200) {
+    throw new Error('Operator, exact domain, and observed route key are required');
+  }
+  const cursor = parseToken(pageToken, domain, routeKey);
+  const frontier = await readFrontier(operator, domain, {
+    maxControls: PAGE_SIZE, controlAfterKey: cursor.afterKey,
+  });
+  const route = frontier.routes.find((item) => item.key === routeKey);
+  if (!route) throw new Error('Route is absent from verified control captures');
+  if (!HEX.test(route.controlsFingerprint ?? '')) throw new Error('Control fingerprint is missing');
+  if (cursor.fingerprint && cursor.fingerprint !== route.controlsFingerprint) {
+    return { status: 'frontier_changed', domain, routeKey, restartCursor: 'start',
+      controls: [], note: 'Verified capture set changed; restart this route page.' };
+  }
+  if (!route.cursorValid) throw new Error('Control cursor key was not in this verified route');
+  const current = token(domain, routeKey, cursor.afterKey, route.controlsFingerprint);
+  const nextCursor = route.moreControlsAfter && route.controls.length
+    ? token(domain, routeKey, route.controls.at(-1).key, route.controlsFingerprint)
+    : null;
+  return {
+    status: 'verified_leads', domain, routeKey, pageToken: current, nextCursor,
+    controlCount: route.controlCount, returned: route.controls.length,
+    controls: route.controls.map((item) => ({
+      key: item.key, role: item.role, label: item.label,
+      disabled: item.disabled, riskHint: item.riskHint,
+      evidenceIds: item.evidenceIds.slice(0, 3),
+      captureSourceIds: item.captureSourceIds.slice(0, 3),
+    })),
+    ambiguousActions: frontier.ambiguousInteractions
+      .filter((item) => item.routeKey === routeKey).slice(0, 5)
+      .map((item) => ({ evidenceId: item.evidenceId,
+        beforeEvidenceId: item.beforeEvidenceId, afterEvidenceId: item.afterEvidenceId,
+        action: item.action, snapshotChanged: item.snapshotChanged })),
+    verification: {
+      observationsVerified: frontier.observationsVerified,
+      failures: frontier.failures.length,
+      capturesWithoutParsedControls: route.capturesWithoutParsedControls,
+      parsedControlsTruncated: route.parsedControlsTruncated,
+      scanTruncated: Boolean(frontier.scanTruncated),
+    },
+    note: 'Visible controls are leads. Receipt-linked actions are separate evidence; neither proves a safe or completed effect.',
+  };
+}
