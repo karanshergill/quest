@@ -82,6 +82,8 @@ export async function readVerifiedControlPage({
       capturesWithoutParsedControls: route.capturesWithoutParsedControls,
       parsedControlsTruncated: route.parsedControlsTruncated,
       scanTruncated: Boolean(frontier.scanTruncated),
+      sourceTruncated: Boolean(frontier.sourceTruncated),
+      omittedAtLeast: frontier.omittedAtLeast ?? { observations: 0, interactions: 0 },
     },
     note: 'Visible controls are leads. Receipt-linked actions are separate evidence; neither proves a safe or completed effect.',
   };
