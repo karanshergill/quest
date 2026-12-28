@@ -414,6 +414,7 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
       claim.id.startsWith('claim:map_presence_') &&
       claim.evidenceRefs.length === 1 &&
       claim.evidenceRefs[0] === item.evidenceRefs[0] &&
+      !reviewDecisions.some((decision) => decision.subject === claim.id) &&
       sortedIds(claim.covers.map((cover) => cover.record)).join(',') ===
         item.mapRecords.join(','));
     const links = captureByEvidence.get(item.evidenceRefs[0]) ?? [];
