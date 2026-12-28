@@ -81,6 +81,16 @@ test('main Pi coordinator chooses and delegates two distinct slices from scope i
   const goal = validateGoal({ domains: ['fixture.example'] },
     { allowedOrigins: ['https://fixture.example'] }, { scopeId: 'fixture', contextId: 'fixture' }, 'fixture_goal');
   const cases = [{ sourceId: 'home.route' }, { sourceId: 'explore.route' }];
+  const frontier = { states: [
+    { key: '/home?tab=contracts', route: '/home', entryRoute: '/home', tab: 'contracts', observations: 3,
+      linkedObservations: 0, caseSourceIds: ['home.route'] },
+    { key: '/explore', route: '/explore', entryRoute: '/explore', tab: '', observations: 2,
+      linkedObservations: 1, caseSourceIds: ['explore.route'] },
+  ], unlinkedObservations: { sample: [
+    { key: '/home?tab=contracts', sourceId: 'old-home-capture' },
+  ] }, unlinkedInteractions: { sample: [
+    { beforeKey: '/home?tab=contracts', afterKey: '/home?tab=contracts', sourceId: 'old-home-action' },
+  ] } };
   let inspections = 0;
   const inspection = defineExtension({ name: 'fixture-scope-inspection', tools: [defineTool({
     name: 'inspect_mapping_scope', description: 'Fixture inventory', parameters: obj({}),
@@ -93,7 +103,7 @@ test('main Pi coordinator chooses and delegates two distinct slices from scope i
   const fixtureMapper = (job) => defineExtension({ name: 'fixture-child-tools', tools: [defineTool({
     name: 'record_map_presence', description: 'Fixture evidence write', parameters: obj({}),
     execute: async () => {
-      writes.push({ jobId: job.jobId, caseIds: job.caseIds });
+      writes.push({ jobId: job.jobId, caseIds: job.caseIds, focusStates: job.focusStates });
       return { output: [{ type: 'text', text: JSON.stringify({ jobId: job.jobId, standing: 'candidate' }) }] };
     },
   })] });
@@ -102,18 +112,18 @@ test('main Pi coordinator chooses and delegates two distinct slices from scope i
     buildExtensions: (job) => [fixtureMapper(job)],
   });
   const coordinator = createGoalCoordinatorExtension({
-    goal, inventoryReader: async () => ({ cases }), mapperExtension: dynamic,
+    goal, inventoryReader: async () => ({ cases, frontier }), mapperExtension: dynamic,
     mapperModel: model,
   });
   const registry = createRegistry();
   for (const extension of [inspection, dynamic, coordinator]) registry.install(extension);
   faux.setResponses([
     fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
-    fauxAssistantMessage([fauxToolCall('delegate_mapping', { sliceId: 'home-1', domain: 'fixture.example', caseIds: ['home.route'] })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('delegate_mapping', { sliceId: 'home-1', domain: 'fixture.example', caseIds: ['home.route'], focusKeys: ['/home?tab=contracts'] })], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxToolCall('record_map_presence', {})], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxText('Home captured as candidate.')]),
     fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
-    fauxAssistantMessage([fauxToolCall('delegate_mapping', { sliceId: 'explore-1', domain: 'fixture.example', caseIds: ['explore.route'] })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('delegate_mapping', { sliceId: 'explore-1', domain: 'fixture.example', caseIds: ['explore.route'], focusKeys: ['/explore'] })], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxToolCall('record_map_presence', {})], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxText('Explore captured as candidate.')]),
     fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
@@ -135,8 +145,13 @@ test('main Pi coordinator chooses and delegates two distinct slices from scope i
     assert.deepEqual(delegations.map((item) => item.status), ['done', 'done'],
       `Mapper delegation results: ${JSON.stringify(delegations)}`);
     assert.deepEqual(writes, [
-      { jobId: 'fixture_goal.home-1', caseIds: ['home.route'] },
-      { jobId: 'fixture_goal.explore-1', caseIds: ['explore.route'] },
+      { jobId: 'fixture_goal.home-1', caseIds: ['home.route'], focusStates: [{
+        ...frontier.states[0], unlinkedObservationSourceIds: ['old-home-capture'],
+        unlinkedInteractionSourceIds: ['old-home-action'],
+      }] },
+      { jobId: 'fixture_goal.explore-1', caseIds: ['explore.route'], focusStates: [{
+        ...frontier.states[1], unlinkedObservationSourceIds: [], unlinkedInteractionSourceIds: [],
+      }] },
     ]);
     const children = delegations.map((item) => item.mapperConversationId);
     assert.equal(children.length, 2);
@@ -199,14 +214,14 @@ test('domain-only goal bootstraps from browser evidence and then maps its discov
   faux.setResponses([
     fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxToolCall('delegate_mapping',
-      { sliceId: 'discover-1', domain: 'fixture.example', caseIds: [] })], { stopReason: 'toolUse' }),
+      { sliceId: 'discover-1', domain: 'fixture.example', caseIds: [], focusKeys: [] })], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxToolCall('observe_page', {})], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxToolCall('bootstrap_domain_scope', {})], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxToolCall('register_discovered_case', {})], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxText('Entry case registered from captured page.')]),
     fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxToolCall('delegate_mapping',
-      { sliceId: 'entry-1', domain: 'fixture.example', caseIds: ['entry.route'] })], { stopReason: 'toolUse' }),
+      { sliceId: 'entry-1', domain: 'fixture.example', caseIds: ['entry.route'], focusKeys: [] })], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxToolCall('record_map_case_progress', {})], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxText('Entry case observed, candidate evidence remains unresolved.')]),
     fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
