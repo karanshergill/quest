@@ -116,7 +116,38 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
     assert.equal(reviewed.inventory.frontier.controls.routes[0].controls[0].label,
       'Edit [email]');
     assert.equal(JSON.stringify(reviewed).includes('secret@example.com'), false);
+    // A narrow case contract is exported, with a separate stale-evidence audit.
+    delete rows.reviewDecisions;
+    const presenceId = 'claim:map_presence_' + 'a'.repeat(24);
+    rows.claims[0].id = presenceId;
+    rows.supports[0].in = presenceId;
+    rows.covers[0].in = presenceId;
+    rows.covers.push({ id: 'covers:map_classification', in: presenceId,
+      out: 'instance_of:map_first', values: ['existence'] });
+    rows.instanceOf = [{ id: 'instance_of:map_first',
+      in: 'ui_observation:map_first', out: 'ui_state:map_first' }];
+    rows.cases[0].status = 'reconciled';
+    rows.cases[0].map_records = ['ui_state:map_first', 'instance_of:map_first'];
+    rows.cases[0].reviewer = 'quest-case-reviewer';
+    rows.cases[0].reason = 'Observed presence of Location for secret@example.com in this capture.';
+    rows.cases[0].checked_at = '2026-12-29T12:01:00.000Z';
+    const reconciled = await assembleHandoff(data);
+    assert.equal(reconciled.inventory.cases[0].reviewer, 'quest-case-reviewer');
+    assert.equal(reconciled.inventory.cases[0].reason,
+      'Observed presence of Location for [email] in this capture.');
+    assert.equal(reconciled.inventory.cases[0].checkedAt,
+      '2026-12-29T12:01:00.000Z');
+    assert.equal(reconciled.audit.caseReconciliation.narrowPresenceReviewed, 1);
+    assert.deepEqual(reconciled.audit.caseReconciliation.needsRevalidation, []);
     rows.claims[0].standing = 'candidate';
+    const stale = await assembleHandoff(data);
+    assert.deepEqual(stale.audit.caseReconciliation.needsRevalidation,
+      ['coverage_case:disc_entry']);
+    rows.cases[0].status = 'observed_unmapped';
+    rows.cases[0].map_records = [];
+    delete rows.cases[0].reviewer;
+    delete rows.cases[0].reason;
+    delete rows.cases[0].checked_at;
     delete rows.claims[0].history;
     delete rows.reviewDecisions;
     delete inventory.frontier.controls;
