@@ -1,5 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { deriveControlFrontier } from './control-frontier.mjs';
 import { obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 
@@ -10,6 +12,8 @@ const OBSERVATION_LIMIT = 2000;
 const INTERACTION_LIMIT = 2000;
 const STATE_LIMIT = 50;
 const SAMPLE_LIMIT = 20;
+const CONTROL_SCAN_LIMIT = 160;
+const CONTROL_PER_ROUTE = 12;
 const first = (value) => Array.isArray(value) ? value[0] : value;
 const idText = (value) => typeof value === 'string' ? value :
   value?.tb && value?.id !== undefined ? `${value.tb}:${value.id}` :
@@ -69,7 +73,9 @@ function emptyFrontier() {
   return { observationsTotal: 0, interactionsTotal: 0, linkedObservations: 0,
     linkedInteractions: 0, stateCount: 0, states: [], moreStates: false,
     unlinkedObservations: { count: 0, sample: [] },
-    unlinkedInteractions: { count: 0, sample: [] }, truncated: false };
+    unlinkedInteractions: { count: 0, sample: [] }, truncated: false,
+    controls: { status: 'empty', routes: [], ambiguousInteractions: [],
+      failures: { count: 0, sample: [] } } };
 }
 
 /** A bounded route key contains no URL host, arbitrary query, fragment, or free text. */
@@ -85,15 +91,113 @@ function routeState(address, allowedOrigin) {
   const route = segments.length === 0 ? '/' : segments.length === 1 ? '/' + head :
     '/' + head + '/:path_' + createHash('sha256').update(url.pathname).digest('hex').slice(0, 10);
   const rawTab = url.searchParams.get('tab');
-  const tab = rawTab && /^[a-z][a-z-]{0,39}$/.test(rawTab) ? rawTab : '';
+  const tab = rawTab && /^[a-z][a-z0-9_-]{0,39}$/.test(rawTab) ? rawTab : '';
   const entryRoute = segments.length && !head.startsWith(':') ? '/' + head : '/';
   return { key: route + (tab ? `?tab=${tab}` : ''), route, entryRoute, tab };
 }
 
+/** Build bounded control leads only from scoped, locally verified captures. */
+async function readControlLeads(config, observationRows, interactionRows) {
+  if (!config.allowedOrigin || !path.isAbsolute(config.evidenceRoot ?? '')) {
+    return { status: 'unavailable', reason: 'evidence_root_or_origin_missing',
+      routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] } };
+  }
+  const recent = (rows) => [...rows].sort((a, b) =>
+    (Date.parse(b.observed_at) || 0) - (Date.parse(a.observed_at) || 0));
+  const observations = recent(observationRows)
+    .filter((row) => EVIDENCE_ID.test(idText(row.id)) &&
+      idText(row.id).startsWith('ui_observation:'))
+    .slice(0, CONTROL_SCAN_LIMIT);
+  const interactions = recent(interactionRows)
+    .filter((row) => EVIDENCE_ID.test(idText(row.id)) &&
+      idText(row.id).startsWith('interaction_occurrence:'))
+    .slice(0, CONTROL_SCAN_LIMIT);
+  const occurrenceIds = [...observations, ...interactions].map((row) => idText(row.id));
+  if (!occurrenceIds.length) return { status: 'empty', routes: [],
+    ambiguousInteractions: [], failures: { count: 0, sample: [] },
+    observationsScanned: 0, observationsVerified: 0, interactionsScanned: 0,
+    truncated: false };
+  const maxLinks = CONTROL_SCAN_LIMIT * 3;
+  const [links] = await sql(config,
+    `SELECT in, out, position, content FROM captured_in WHERE in IN [${occurrenceIds.join(',')}] LIMIT ${maxLinks + 1};`);
+  if (links.length > maxLinks) return { status: 'truncated', reason: 'capture_links_exceed_bound',
+    routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] },
+    truncated: true };
+  const artifactIds = [...new Set(links.map((row) => idText(row.out)))];
+  if (artifactIds.some((value) => !/^artifact:[a-z][a-z0-9_]{0,79}$/.test(value))) {
+    throw new Error('Control frontier contains an invalid artifact reference');
+  }
+  const [artifacts] = artifactIds.length ? await sql(config,
+    `SELECT id, application, source, reference, sha256, availability FROM artifact WHERE id IN [${artifactIds.join(',')}] LIMIT ${maxLinks + 1};`) : [[]];
+  if (artifacts.length > maxLinks) throw new Error('Control frontier artifact result exceeds bound');
+  const byArtifact = new Map(artifacts
+    .filter((item) => idText(item.application) === record('application', config.applicationId) &&
+      item.source === 'app_explorer' && item.availability === 'available')
+    .map((item) => [idText(item.id), item]));
+  const byOccurrence = new Map();
+  for (const link of links) {
+    const from = idText(link.in);
+    if (!byOccurrence.has(from)) byOccurrence.set(from, []);
+    byOccurrence.get(from).push(link);
+  }
+  const capture = (occurrenceId, position) => {
+    const matches = (byOccurrence.get(occurrenceId) ?? []).filter((row) => row.position === position);
+    return matches.length === 1 ? { link: matches[0],
+      artifact: byArtifact.get(idText(matches[0].out)) } : {};
+  };
+  const captureRows = observations.map((row) => {
+    const screenshot = capture(idText(row.id), 'screenshot').artifact;
+    const snapshot = capture(idText(row.id), 'accessibility snapshot').artifact;
+    return { evidenceId: idText(row.id), sourceId: row.source_id, url: row.address_shown,
+      screenshotPath: screenshot?.reference, screenshotSha256: screenshot?.sha256,
+      snapshotPath: snapshot?.reference, snapshotSha256: snapshot?.sha256 };
+  });
+  const actionRows = interactions.map((row) => {
+    const receipt = capture(idText(row.id), 1);
+    return { evidenceId: idText(row.id), sourceId: row.source_id,
+      beforeEvidenceId: idText(row.before), afterEvidenceId: idText(row.after),
+      receiptPath: receipt.artifact?.reference,
+      receiptSha256: receipt.link?.content?.sha256 === receipt.artifact?.sha256 ?
+        receipt.artifact?.sha256 : null };
+  });
+  let derived;
+  try {
+    derived = await deriveControlFrontier({ origin: config.allowedOrigin,
+      evidenceRoot: config.evidenceRoot, observations: captureRows,
+      interactions: actionRows, maxObservations: CONTROL_SCAN_LIMIT,
+      maxInteractions: CONTROL_SCAN_LIMIT });
+  } catch (error) {
+    return { status: 'unavailable', reason: 'evidence_root_unreadable',
+      routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] },
+      truncated: true };
+  }
+  const routes = derived.routes.slice(0, STATE_LIMIT).map((route) => ({
+    key: route.key, controlCount: route.controlCount,
+    controlsTruncated: route.controlsTruncated || route.controls.length > CONTROL_PER_ROUTE,
+    capturesWithoutParsedControls: route.capturesWithoutParsedControls,
+    controls: route.controls.slice(0, CONTROL_PER_ROUTE).map((item) => ({
+      key: item.key, role: item.role, label: item.label, disabled: item.disabled,
+      riskHint: item.riskHint, evidenceIds: item.evidenceIds.slice(0, 3),
+    })),
+  }));
+  return { status: 'verified_leads', routes,
+    routeCount: derived.routes.length, moreRoutes: derived.routes.length > STATE_LIMIT,
+    moreControls: routes.some((route) => route.controlsTruncated),
+    ambiguousInteractions: derived.ambiguousInteractions.slice(0, SAMPLE_LIMIT),
+    ambiguousInteractionCount: derived.ambiguousInteractions.length,
+    failures: { count: derived.failures.length, sample: derived.failures.slice(0, SAMPLE_LIMIT) },
+    observationsScanned: derived.observationsScanned,
+    observationsVerified: derived.observationsVerified,
+    interactionsScanned: derived.interactionsScanned,
+    truncated: derived.truncated || observationRows.length > CONTROL_SCAN_LIMIT ||
+      interactionRows.length > CONTROL_SCAN_LIMIT || derived.routes.length > STATE_LIMIT,
+    note: derived.note };
+}
+
 async function readFrontier(config, context, caseRows, evidenceIds) {
   const [observations, interactions] = await sql(config, [
-    `SELECT id, source_id, address_shown FROM ui_observation WHERE context = ${context} LIMIT ${OBSERVATION_LIMIT + 1}`,
-    `SELECT id, source_id, before, after FROM interaction_occurrence WHERE context = ${context} LIMIT ${INTERACTION_LIMIT + 1}`,
+    `SELECT id, source_id, address_shown, observed_at FROM ui_observation WHERE context = ${context} LIMIT ${OBSERVATION_LIMIT + 1}`,
+    `SELECT id, source_id, before, after, observed_at FROM interaction_occurrence WHERE context = ${context} LIMIT ${INTERACTION_LIMIT + 1}`,
   ].join(';\n') + ';');
   if (!Array.isArray(observations) || !Array.isArray(interactions)) {
     throw new Error('Scoped observation frontier is malformed');
@@ -147,6 +251,7 @@ async function readFrontier(config, context, caseRows, evidenceIds) {
       beforeKey, afterKey });
   }
   const allStates = [...stateMap.values()].sort((a, b) => a.key.localeCompare(b.key));
+  const controls = await readControlLeads(config, observations, interactions);
   return {
     observationsTotal: observationCount, interactionsTotal: interactionCount,
     linkedObservations, linkedInteractions,
@@ -159,6 +264,7 @@ async function readFrontier(config, context, caseRows, evidenceIds) {
     unlinkedInteractions: { count: unseenInteractions.length,
       sample: unseenInteractions.slice(0, SAMPLE_LIMIT) },
     truncated,
+    controls,
   };
 }
 
