@@ -194,7 +194,8 @@ export async function readControlLeads(config, observationRows, interactionRows)
     observationsVerified: derived.observationsVerified,
     interactionsScanned: derived.interactionsScanned,
     truncated: derived.truncated || observationRows.length > CONTROL_SCAN_LIMIT ||
-      interactionRows.length > CONTROL_SCAN_LIMIT || derived.routes.length > STATE_LIMIT,
+      interactionRows.length > CONTROL_SCAN_LIMIT || derived.routes.length > STATE_LIMIT ||
+      routes.some((route) => route.controlsTruncated),
     note: derived.note };
 }
 
