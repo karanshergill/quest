@@ -58,8 +58,8 @@ caseSourceIds and linked evidence to that specific state. Historical raw
 observations may remain unlinked when an equivalent state or action was captured and
 linked later; explain those residuals rather than looping without progress. A zero
 check_map result is integrity, not completeness; observed_unmapped and candidate claims
-remain unresolved. If frontier.truncated is true, state that this read-only frontier
-is incomplete and do not claim complete application coverage. Report the inventory
+remain unresolved. If frontier.truncated or frontier.moreStates is true, state that
+this read-only frontier is incomplete and do not claim complete application coverage. Report the inventory
 denominator, distinct state coverage, raw and
 linked evidence counts, claim standing, exact unresolved cases and residual frontier,
 and what a fresh reviewer can and cannot infer.`;
