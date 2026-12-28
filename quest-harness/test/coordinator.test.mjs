@@ -5,7 +5,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { obj, str } from "@earendil-works/pi-schema";
 import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, ToolResultEntry } from "@earendil-works/pi-durable";
-import { createCoordinatorExtension, createGoalCoordinatorExtension, createGoalReviewerCoordinatorExtension, ReviewerJobDoc, runMappingGoal, validateGoal } from "../coordinator.mjs";
+import { createCoordinatorExtension, createGoalCoordinatorExtension, createGoalReviewerCoordinatorExtension, createGoalCaidoCoordinatorExtension, CaidoJobDoc, ReviewerJobDoc, runMappingGoal, validateGoal } from "../coordinator.mjs";
 import { createDynamicMapperExtension } from "../mapper-dynamic.mjs";
 
 test("coordinator delegates once to an isolated mapper conversation", async () => {
@@ -327,6 +327,67 @@ test('goal coordinator delegates one candidate to an isolated reviewer child', a
     assert.notEqual(payload.reviewerConversationId, root.id);
     await (await root.submit(input, context)).wait(context);
     assert.equal(seen.length, 2, 'replayed root input must not review twice');
+  } finally {
+    await harness.close(context);
+  }
+});
+
+test('root delegates optional proxy collection to a separate bounded child', async () => {
+  const context = BACKGROUND_CONTEXT;
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const model = { provider: 'faux', modelId: faux.getModel().id };
+  const goal = validateGoal({ domains: ['fixture.example'] },
+    { allowedOrigins: ['https://fixture.example'] }, {}, 'fixture_proxy_goal');
+  let calls = 0;
+  const proxyTool = defineExtension({ name: 'fixture-proxy-tool', tools: [
+    defineTool({ name: 'collect_proxy_evidence', description: 'Scoped proxy fixture',
+      parameters: obj({ domain: str() }), replay: 'safe',
+      execute: async ({ domain }) => {
+        assert.equal(domain, 'fixture.example');
+        calls++;
+        return { output: [{ type: 'text', text: '{"status":"unavailable","acceptedClaims":0}' }] };
+      } }),
+  ] });
+  const dynamic = createDynamicMapperExtension({
+    templateExtensions: [proxyTool], buildExtensions: async () => [proxyTool],
+    jobDoc: CaidoJobDoc, extensionName: 'fixture-proxy-dynamic',
+  });
+  const delegate = createGoalCaidoCoordinatorExtension({
+    goal, inventoryReader: async () => ({ bootstrapNeeded: false, total: 1 }),
+    scopeForDomain: async () => 'mapping_scope:fixture',
+    caidoExtension: dynamic, caidoModel: model,
+  });
+  const registry = createRegistry();
+  registry.install(dynamic);
+  registry.install(delegate);
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall('delegate_proxy_collection',
+      { domain: 'fixture.example' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('collect_proxy_evidence',
+      { domain: 'fixture.example' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('Caido project unavailable; network evidence remains open.')]),
+    fauxAssistantMessage([fauxText('Proxy child reported unavailable.')]),
+  ]);
+  const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+  try {
+    const root = await harness.root(context, {
+      agent: { model, extensions: [delegate], instructions: 'Delegate proxy evidence.' },
+    });
+    const input = { type: 'input', content: 'Collect proxy evidence.', requestId: 'proxy-1' };
+    const settled = await (await root.submit(input, context)).wait(context);
+    assert.equal(settled.status, 'done');
+    assert.equal(calls, 1);
+    const entries = await root.entries({}, 100, undefined, context);
+    const record = entries.items.find((entry) => ToolResultEntry.is(entry)
+      && entry.model?.[0]?.toolName === 'delegate_proxy_collection');
+    const payload = JSON.parse(record.model[0].content.find((part) => part.type === 'text').text);
+    assert.equal(payload.status, 'done');
+    assert.ok(payload.proxyConversationId);
+    assert.notEqual(payload.proxyConversationId, root.id);
+    await (await root.submit(input, context)).wait(context);
+    assert.equal(calls, 1);
   } finally {
     await harness.close(context);
   }
