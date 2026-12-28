@@ -36,9 +36,13 @@ test('verified cursor visits controls beyond the first page and restarts on new 
   try {
     await mkdir(dir);
     await makeCapture(27);
-    const reader = async (_operator, _domain, options) => deriveControlFrontier({
-      origin: 'https://fixture.example', evidenceRoot: root,
-      observations: [observation], ...options,
+    let scopeId = 'mapping_scope:fixture';
+    const reader = async (_operator, _domain, options) => ({
+      ...(await deriveControlFrontier({
+        origin: 'https://fixture.example', evidenceRoot: root,
+        observations: [observation], ...options,
+      })),
+      scopeId,
     });
     const args = { operator: {}, domain: 'fixture.example',
       routeKey: '/explore', readFrontier: reader };
@@ -66,6 +70,12 @@ test('verified cursor visits controls beyond the first page and restarts on new 
     });
     assert.equal(changed.status, 'frontier_changed');
     assert.deepEqual(changed.controls, []);
+    await makeCapture(27);
+    scopeId = 'mapping_scope:another';
+    const changedScope = await readVerifiedControlPage({
+      ...args, pageToken: firstPage.nextCursor,
+    });
+    assert.equal(changedScope.status, 'frontier_changed');
     await assert.rejects(readVerifiedControlPage({
       ...args, routeKey: '/learn', pageToken: firstPage.pageToken,
     }), /another route or scope/);
