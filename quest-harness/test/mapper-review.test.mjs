@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { inspectObservedClaim, acceptObservedClaim } from '../mapper-review.mjs';
+
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const claimId = 'claim:map_presence_aaaaaaaaaaaaaaaaaaaaaaaa';
+const observationId = 'ui_observation:map_aaaaaaaaaaaaaaaaaaaaaaaa';
+const stateId = 'ui_state:map_aaaaaaaaaaaaaaaaaaaaaaaa';
+const classificationId = 'instance_of:map_aaaaaaaaaaaaaaaaaaaaaaaa';
+const app = 'application:fixture';
+const context = 'observation_context:review';
+const scope = 'mapping_scope:review';
+const url = 'https://fixture.example/profile?tab=location';
+const capturedAt = '2026-12-29T12:00:00.000Z';
+
+async function fixture() {
+  const evidenceRoot = await mkdtemp(path.join(tmpdir(), 'quest-review-'));
+  const jobId = 'review_fixture_01';
+  const dir = path.join(evidenceRoot, `job-${sha(jobId).slice(0, 16)}`);
+  await mkdir(dir);
+  const screenshotPath = path.join(dir, 'view1.png');
+  const snapshotPath = path.join(dir, 'view1.txt');
+  const screenshot = Buffer.from('fixture image bytes');
+  const snapshot = Buffer.from('heading Work Authorization\nbutton Edit location');
+  await writeFile(screenshotPath, screenshot);
+  await writeFile(snapshotPath, snapshot);
+  await writeFile(path.join(dir, 'view1.json'), JSON.stringify({
+    sourceId: 'view1', url, title: 'Location', capturedAt,
+    screenshotPath, screenshotSha256: sha(screenshot),
+    snapshotPath, snapshotSha256: sha(snapshot),
+  }));
+  const base = {
+    url: 'http://127.0.0.1:8000', namespace: 'quest', database: 'fixture',
+    username: 'root', password: 'fixture', applicationId: 'fixture',
+    contextId: 'review', scopeId: 'review', allowedOrigin: 'https://fixture.example', evidenceRoot,
+  };
+  const inspection = [
+    [[{ id: claimId, application: app, basis: 'observed', source: 'app_explorer',
+      standing: 'candidate', missing: null, history: [] }],
+    [{ out: stateId, values: ['existence'] }, { out: classificationId, values: ['existence'] }],
+    [{ out: observationId }],
+    [{ id: 'coverage_case:review', evidence_refs: [observationId] }],
+    [{ id: context, application: app }], [{ id: scope, application: app }]],
+    [[{ id: observationId, application: app, context, source: 'app_explorer',
+      source_id: `${jobId}/view1`, address_shown: url, observed_at: capturedAt }], [], [
+      { in: observationId, out: 'artifact:image', position: 'screenshot' },
+      { in: observationId, out: 'artifact:tree', position: 'accessibility snapshot' },
+    ]],
+    [[{ id: 'artifact:image', application: app, source: 'app_explorer',
+      reference: screenshotPath, sha256: sha(screenshot), availability: 'available' },
+      { id: 'artifact:tree', application: app, source: 'app_explorer',
+        reference: snapshotPath, sha256: sha(snapshot), availability: 'available' }]],
+    [[{ id: classificationId, in: observationId, out: stateId }],
+      [{ id: stateId, parent: 'screen:fixture', name: 'Location view' }]],
+  ];
+  function withReplies(replies) {
+    const queue = [...replies];
+    const statements = [];
+    return { ...base, statements, fetchImpl: async (_endpoint, request) => {
+      statements.push(request.body);
+      const batch = queue.shift();
+      assert.ok(batch, 'unexpected reviewer query');
+      return { ok: true, json: async () => batch.map((result) => ({ status: 'OK', result })) };
+    } };
+  }
+  return { base, inspection, withReplies, snapshotPath, evidenceRoot,
+    cleanup: () => rm(evidenceRoot, { recursive: true, force: true }) };
+}
+
+test('reviewer exposes verified narrow evidence without activating a claim', async () => {
+  const f = await fixture();
+  try {
+    const config = f.withReplies(f.inspection);
+    const review = await inspectObservedClaim(config, claimId);
+    assert.equal(review.kind, 'presence');
+    assert.deepEqual(review.evidenceIds, [observationId]);
+    assert.match(review.previews[0].snapshot, /Work Authorization/);
+    assert.equal(config.statements.some((statement) => statement.includes('UPDATE claim')), false);
+  } finally { await f.cleanup(); }
+});
+
+test('acceptance requires a concrete quote in verified UI evidence', async () => {
+  const f = await fixture();
+  try {
+    const config = f.withReplies(f.inspection);
+    await assert.rejects(() => acceptObservedClaim(config, {
+      claimId, reviewedEvidenceIds: [observationId],
+      observationAnchors: [{ evidenceId: observationId, quote: 'Something not captured' }],
+      reason: 'Verified the visible location heading in the recorded UI capture.',
+    }), /Visible anchor is absent/);
+    assert.equal(config.statements.some((statement) => statement.includes('standing_change')), false);
+  } finally { await f.cleanup(); }
+});
+
+test('acceptance uses its own observed source and checks the exact change', async () => {
+  const f = await fixture();
+  try {
+    const reason = 'Verified the visible Work Authorization heading in this capture.';
+    const config = f.withReplies([...f.inspection,
+      [[], [], [], []],
+      [[{ id: claimId, standing: 'active', history: [{ by: { source: 'app_explorer', name: 'quest-reviewer' }, reason }] }],
+        { number: 0 }, { number: 5 }],
+    ]);
+    const result = await acceptObservedClaim(config, {
+      claimId, reviewedEvidenceIds: [observationId],
+      observationAnchors: [{ evidenceId: observationId, quote: 'Work Authorization' }], reason,
+    });
+    assert.equal(result.standing, 'active');
+    assert.equal(result.checkMap, 0);
+    assert.match(config.statements.at(-2), /fn::standing_change/);
+    assert.match(config.statements.at(-2), /'app_explorer', 'quest-reviewer'/);
+  } finally { await f.cleanup(); }
+});
+
+test('changed bytes and foreign case links are refused before mutation', async () => {
+  const f = await fixture();
+  try {
+    await writeFile(f.snapshotPath, 'a changed accessibility tree');
+    await assert.rejects(() => inspectObservedClaim(f.withReplies(f.inspection), claimId), /SHA-256 mismatch/);
+    const foreign = f.inspection.map((part) => structuredClone(part));
+    foreign[0][3] = [{ id: 'coverage_case:review', evidence_refs: [] }];
+    await assert.rejects(() => inspectObservedClaim(f.withReplies(foreign), claimId), /linked to a case/);
+  } finally { await f.cleanup(); }
+});
+
+test('reviewer refuses another context and inferred claims', async () => {
+  const f = await fixture();
+  try {
+    const wrongContext = f.inspection.map((part) => structuredClone(part));
+    wrongContext[1][0][0].context = 'observation_context:other';
+    await assert.rejects(() => inspectObservedClaim(f.withReplies(wrongContext), claimId),
+      /another application\/context/);
+    const inferred = f.inspection.map((part) => structuredClone(part));
+    inferred[0][0][0].basis = 'inferred';
+    await assert.rejects(() => inspectObservedClaim(f.withReplies(inferred), claimId),
+      /not a narrow observed candidate/);
+  } finally { await f.cleanup(); }
+});
+
+test('exact reviewer replay returns active without another standing change', async () => {
+  const f = await fixture();
+  try {
+    const reason = 'Verified the visible Work Authorization heading in this capture.';
+    const active = f.inspection.map((part) => structuredClone(part));
+    active[0][0][0].standing = 'active';
+    active[0][0][0].history = [{ by: { source: 'app_explorer', name: 'quest-reviewer' }, reason }];
+    const config = f.withReplies(active);
+    const result = await acceptObservedClaim(config, { claimId, reason });
+    assert.equal(result.replay, true);
+    assert.equal(config.statements.some((statement) => statement.includes('standing_change')), false);
+  } finally { await f.cleanup(); }
+});
