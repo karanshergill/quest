@@ -256,8 +256,8 @@ async function existingRecords(config, refs, args) {
     `SELECT id, application FROM ${refs.screen}`,
     `SELECT id, parent, slug FROM ui_state WHERE parent = ${refs.screen} AND slug = ${quoted(args.stateSlug)}`,
     `SELECT id, source_id, context, address_shown, observed_at FROM ${refs.observation}`,
-    `SELECT id, reference FROM ${refs.screenshot}`,
-    `SELECT id, reference FROM ${refs.snapshot}`,
+    `SELECT id, reference, sha256 FROM ${refs.screenshot}`,
+    `SELECT id, reference, sha256 FROM ${refs.snapshot}`,
     `SELECT in, out FROM captured_in:map_${refs.short}_screenshot`,
     `SELECT in, out FROM captured_in:map_${refs.short}_snapshot`,
     `SELECT application, source_id, context FROM ${refs.session}`,
@@ -282,8 +282,14 @@ async function existingRecords(config, refs, args) {
   if (prior?.observed_at && new Date(prior.observed_at).getTime() !== new Date(args.capturedAt).getTime()) {
     throw new Error("sourceId already has a different capture time");
   }
-  for (const [kind, row, filename] of [["screenshot", first(screenshot), args.screenshotPath], ["snapshot", first(snapshot), args.snapshotPath]]) {
+  for (const [kind, row, filename, expectedSha] of [
+    ["screenshot", first(screenshot), args.screenshotPath, args.screenshotSha256],
+    ["snapshot", first(snapshot), args.snapshotPath, args.snapshotSha256],
+  ]) {
     if (row && row.reference !== filename) throw new Error(`${kind} ID already points to different evidence`);
+    if (row?.sha256 && row.sha256 !== expectedSha) {
+      throw new Error(`${kind} ID already has a different evidence SHA-256`);
+    }
   }
   if (prior) {
     for (const [kind, link, artifact] of [["screenshot", first(imageLink), refs.screenshot], ["snapshot", first(textLink), refs.snapshot]]) {
@@ -297,17 +303,21 @@ async function existingRecords(config, refs, args) {
 
 /** The SQL is built only from validated IDs and quoted captured metadata. */
 export function buildPresenceSql(config, args, refs, stateExists) {
-  const artifact = (kind, filename) => {
+  const artifact = (kind, filename, sha256) => {
     const id = refs[kind];
-    return `INSERT IGNORE INTO artifact { id: ${id}, application: ${refs.application}, source: ${quoted(config.source)}, artifact_type: "interface recording", name: ${quoted(`${args.stateName} ${kind}`)}, reference: ${quoted(filename)}, created_at: d${quoted(args.capturedAt)}, availability: "available" };`;
+    return `INSERT IGNORE INTO artifact { id: ${id}, application: ${refs.application}, source: ${quoted(config.source)}, artifact_type: "interface recording", name: ${quoted(`${args.stateName} ${kind}`)}, reference: ${quoted(filename)}, sha256: ${quoted(sha256)}, created_at: d${quoted(args.capturedAt)}, availability: "available" };`;
   };
   const state = stateExists ? "" : `INSERT IGNORE INTO ui_state { id: ${refs.state}, parent: ${refs.screen}, slug: ${quoted(args.stateSlug)}, name: ${quoted(args.stateName)}, recognition_note: ${quoted(RECOGNITION_NOTE)} };`;
   return [
     "BEGIN;",
     `UPDATE ONLY ${refs.application} SET turn += 1 RETURN NONE;`,
     `INSERT IGNORE INTO exploration_session { id: ${refs.session}, application: ${refs.application}, source: ${quoted(config.source)}, source_id: ${quoted(config.jobId)}, context: ${refs.context} };`,
-    artifact("screenshot", args.screenshotPath),
-    artifact("snapshot", args.snapshotPath),
+    artifact("screenshot", args.screenshotPath, args.screenshotSha256),
+    artifact("snapshot", args.snapshotPath, args.snapshotSha256),
+    // Legacy artifacts may predate the digest field. Bytes were verified above;
+    // backfill only a missing digest, never overwrite an existing one.
+    `UPDATE ONLY ${refs.screenshot} SET sha256 = ${quoted(args.screenshotSha256)} WHERE sha256 = NONE RETURN NONE;`,
+    `UPDATE ONLY ${refs.snapshot} SET sha256 = ${quoted(args.snapshotSha256)} WHERE sha256 = NONE RETURN NONE;`,
     state,
     `INSERT IGNORE INTO ui_observation { id: ${refs.observation}, context: ${refs.context}, source: ${quoted(config.source)}, source_id: ${quoted(refs.dbSourceId)}, session: ${refs.session}, title: ${quoted(args.title)}, address_shown: ${quoted(args.url)}, observed_at: d${quoted(args.capturedAt)} };`,
     `INSERT RELATION IGNORE INTO captured_in { id: captured_in:map_${refs.short}_screenshot, in: ${refs.observation}, out: ${refs.screenshot}, position: "screenshot" };`,
