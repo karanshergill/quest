@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node coordinator.mjs",
-    "check": "node --check coordinator.mjs && node --check mapper-browser.mjs && node --check mapper-db.mjs && node --check mapper-transition.mjs",
+    "check": "node --check coordinator.mjs && node --check mapper-browser.mjs && node --check mapper-interceptor.mjs && node --check mapper-db.mjs && node --check mapper-transition.mjs",
     "test": "node --test test/*.test.mjs",
     "test:integration": "node test/integration-surreal.mjs"
   },
