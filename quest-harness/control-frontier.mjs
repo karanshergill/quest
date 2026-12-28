@@ -111,7 +111,8 @@ function sourceParts(value) {
  * establish that any control is safe to activate or that a workflow completed.
  */
 export async function deriveControlFrontier({ origin, evidenceRoot, observations, interactions = [],
-  maxObservations = 200, maxInteractions = 200, maxControls = 250, controlAfterKey = '' }) {
+  maxObservations = 200, maxInteractions = 200, maxControls = 250, controlAfterKey = '',
+  knownObservationIds = null }) {
   const parsedOrigin = new URL(origin);
   if (!['http:', 'https:'].includes(parsedOrigin.protocol) || parsedOrigin.origin !== origin ||
       parsedOrigin.pathname !== '/' || parsedOrigin.search || parsedOrigin.hash ||
@@ -126,6 +127,10 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
   const failures = [];
   const outOfWindowInteractions = [];
   const suppliedObservationIds = new Set(boundedObservations.map((row) => row.evidenceId));
+  const knownIds = knownObservationIds == null ? null : new Set(knownObservationIds);
+  if (knownIds && [...knownIds].some((id) => !EVIDENCE.test(id) || !id.startsWith('ui_observation:'))) {
+    throw new Error('Invalid known observation ID');
+  }
   const verified = new Map();
   const routes = new Map();
   for (const row of boundedObservations) {
@@ -186,7 +191,7 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
     const before = verified.get(row.beforeEvidenceId), after = verified.get(row.afterEvidenceId);
     if (!before || !after) {
       const missing = [row.beforeEvidenceId, row.afterEvidenceId]
-        .filter((id) => !suppliedObservationIds.has(id));
+        .filter((id) => !suppliedObservationIds.has(id) && (!knownIds || knownIds.has(id)));
       if (missing.length) {
         outOfWindowInteractions.push({ evidenceId: row.evidenceId,
           endpointEvidenceIds: missing, reason: 'endpoint_outside_verified_window' });
