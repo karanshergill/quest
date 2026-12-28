@@ -21,7 +21,9 @@ test('scoped control join reads Surreal string receipt position and verifies sam
     await mkdir(dir);
     for (const [part, tree, at] of [
       ['before', '[e1] button "Filter"', '2026-12-29T12:00:00.000Z'],
-      ['after', '[e1] button "Filter"\n[e2] button "Apply"', '2026-12-29T12:00:02.000Z'],
+      ['after', Array.from({ length: 14 }, (_, index) =>
+        '[e' + (index + 1) + '] button "Action ' + index + '"').join('\n'),
+        '2026-12-29T12:00:02.000Z'],
     ]) {
       const observationId = 'ui_observation:map_' + part;
       const screenshot = Buffer.from('image-' + part);
@@ -74,7 +76,10 @@ test('scoped control join reads Surreal string receipt position and verifies sam
     assert.equal(result.ambiguousInteractionCount, 1);
     assert.equal(result.failures.count, 0);
     assert.equal(result.unparsedCaptureCount, 0);
-    assert.ok(result.routes[0].controlCount >= 2);
+    assert.ok(result.routes[0].controlCount > 12);
+    assert.equal(result.routes[0].controls.length, 12);
+    assert.equal(result.moreControls, true);
+    assert.equal(result.truncated, true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
