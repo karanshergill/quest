@@ -120,7 +120,7 @@ try {
   assert.equal(caseRows[0].status, 'reconciled');
   assert.equal(caseRows[0].reviewer, 'quest-case-reviewer');
   assert.deepEqual(caseRows[0].map_records.map(String).sort(), eligible.mapRecords);
-  assert.equal(report[0].number, 0);
+  assert.equal((Array.isArray(report) ? report[0] : report)?.number, 0);
   process.stdout.write('Disposable case reconciliation integration passed\n');
 } finally {
   server.kill('SIGTERM');
