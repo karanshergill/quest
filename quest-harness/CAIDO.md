@@ -18,7 +18,7 @@ Add the following private operator settings on the VPS (never commit them):
 }
 ```
 
-Install the official SDK in the VPS harness environment, then use a dry run:
+When configured, the Pi coordinator can spawn a bounded proxy collection child after the\ndomain scope is materialized. A missing project, service, SDK, or authentication\nreturns an unavailable status for that optional phase. A mapper run remains\npossible without proxy captures. The child never creates UI claims.\n\nInstall the official SDK in the VPS harness environment, then use a dry run:
 
 ```sh
 npm install --no-save @caido/sdk-client@0.6.0 @urql/core
@@ -43,7 +43,7 @@ The importer will not create a new application/scope. It reuses the exact
 domain's existing autonomous Quest scope. Dry-run counts and explicit skipped
 and truncated counts help detect missing capture coverage. In particular,
 Caido's project history can contain other accounts or replay traffic; no
-browser correlation is asserted. A future browser/proxy join needs a recorded
+browser correlation is asserted. The handoff's `audit.networkEvidence` verifies\nmetadata file digests and exact origin, samples at most 50 redacted leads, and\nreports `no_scoped_metadata` when none exist. It keeps these leads separate\nfrom browser observations and claims. A future browser/proxy join needs a recorded
 correlation marker or independently checked timing and context, not a shared
 domain alone.
 
