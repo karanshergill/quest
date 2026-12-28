@@ -124,6 +124,8 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
   const boundedObservations = observations.slice(0, maxObservations);
   const boundedInteractions = interactions.slice(0, maxInteractions);
   const failures = [];
+  const outOfWindowInteractions = [];
+  const suppliedObservationIds = new Set(boundedObservations.map((row) => row.evidenceId));
   const verified = new Map();
   const routes = new Map();
   for (const row of boundedObservations) {
@@ -183,7 +185,14 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
     }
     const before = verified.get(row.beforeEvidenceId), after = verified.get(row.afterEvidenceId);
     if (!before || !after) {
-      failures.push({ evidenceId: row.evidenceId, reason: 'missing_verified_endpoints' });
+      const missing = [row.beforeEvidenceId, row.afterEvidenceId]
+        .filter((id) => !suppliedObservationIds.has(id));
+      if (missing.length) {
+        outOfWindowInteractions.push({ evidenceId: row.evidenceId,
+          endpointEvidenceIds: missing, reason: 'endpoint_outside_verified_window' });
+      } else {
+        failures.push({ evidenceId: row.evidenceId, reason: 'missing_verified_endpoints' });
+      }
       continue;
     }
     try {
@@ -233,6 +242,7 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
     };
   });
   return { routes: routeRows, ambiguousInteractions, failures,
+    outOfWindowInteractions,
     observationsScanned: boundedObservations.length, observationsVerified: verified.size,
     interactionsScanned: boundedInteractions.length,
     scanTruncated: observations.length > maxObservations || interactions.length > maxInteractions,
