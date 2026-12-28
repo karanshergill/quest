@@ -128,14 +128,17 @@ test('main Pi coordinator chooses and delegates two distinct slices from scope i
     const settled = await (await root.submit(request, context)).wait(context);
     assert.equal(settled.status, 'done');
     assert.equal(inspections, 3);
+    const entries = await root.entries({}, 100, undefined, context);
+    const delegations = entries.items.filter((entry) => ToolResultEntry.is(entry) &&
+      entry.model?.[0]?.toolName === 'delegate_mapping').map((entry) =>
+      JSON.parse(entry.model[0].content.find((part) => part.type === 'text').text));
+    assert.deepEqual(delegations.map((item) => item.status), ['done', 'done'],
+      `Mapper delegation results: ${JSON.stringify(delegations)}`);
     assert.deepEqual(writes, [
       { jobId: 'fixture_goal.home-1', caseIds: ['home.route'] },
       { jobId: 'fixture_goal.explore-1', caseIds: ['explore.route'] },
     ]);
-    const entries = await root.entries({}, 100, undefined, context);
-    const children = entries.items.filter((entry) => ToolResultEntry.is(entry) &&
-      entry.model?.[0]?.toolName === 'delegate_mapping').map((entry) =>
-      JSON.parse(entry.model[0].content.find((part) => part.type === 'text').text).mapperConversationId);
+    const children = delegations.map((item) => item.mapperConversationId);
     assert.equal(children.length, 2);
     assert.notEqual(children[0], children[1]);
     await (await root.submit(request, context)).wait(context);
@@ -222,7 +225,7 @@ test('domain-only goal bootstraps from browser evidence and then maps its discov
   assert.equal(result.status, 'done');
   assert.match(result.runId, /^quest_[a-f0-9]{24}$/);
   assert.equal(result.inventories[0].inventory.cases[0].status, 'observed_unmapped');
-  assert.equal(observed.inspections, 4);
+  assert.equal(observed.inspections, 6);
   assert.equal(observed.delegations.length, 1);
   assert.match(observed.delegations[0].jobId, /\.entry-1$/);
   assert.match(result.answer, /one gap/i);
