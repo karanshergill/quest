@@ -337,7 +337,7 @@ try {
     "SELECT id, context, context.environment AS environment, kind, origin, endpoint, status FROM interaction_occurrence WHERE source = 'caido'",
     "SELECT id, sha256, reference FROM artifact WHERE source = 'caido'",
     "SELECT sources FROM mapping_scope:" + fresh.scopeId,
-  ].join(';\\n') + ';');
+  ].join(';\n') + ';');
   assert.equal(proxyRows.length, 1);
   assert.equal(proxyRows[0].kind, 'network');
   assert.equal(proxyRows[0].origin, 'unknown');
