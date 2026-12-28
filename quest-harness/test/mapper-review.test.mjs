@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { inspectObservedClaim, acceptObservedClaim, recordReviewDecision } from '../mapper-review.mjs';
@@ -80,6 +80,10 @@ test('reviewer exposes verified narrow evidence without activating a claim', asy
     assert.equal(review.kind, 'presence');
     assert.deepEqual(review.evidenceIds, [observationId]);
     assert.match(review.previews[0].snapshot, /Work Authorization/);
+    assert.equal(review.previews[0].screenshotSha256, sha(Buffer.from('fixture image bytes')));
+    assert.equal(review.previews[0].snapshotSha256,
+      sha(Buffer.from('heading Work Authorization\nbutton Edit location')));
+    assert.match(review.previews[0].manifestSha256, /^[a-f0-9]{64}$/);
     assert.equal(config.statements.some((statement) => statement.includes('UPDATE claim')), false);
   } finally { await f.cleanup(); }
 });
@@ -262,6 +266,9 @@ test('navigation review verifies before/action/after and a matching receipt', as
     const review = await inspectObservedClaim(f.withReplies(f.inspection), f.navClaim);
     assert.equal(review.kind, 'navigation');
     assert.equal(review.action.action, 'click');
+    assert.equal(review.action.receiptSha256, sha(await readFile(f.receiptPath)));
+    assert.ok(review.previews.every((item) => /^[a-f0-9]{64}$/.test(item.manifestSha256)));
+    assert.ok(review.previews.every((item) => /^[a-f0-9]{64}$/.test(item.snapshotSha256)));
     assert.equal(review.action.beforeUrl, 'https://fixture.example/home?tab=contracts');
     assert.equal(review.action.afterUrl, 'https://fixture.example/home?tab=offers');
     assert.deepEqual(review.evidenceIds,
