@@ -346,6 +346,35 @@ test('inconclusive review records exact scoped support when artifact verificatio
     const rejected = f.withReplies([[[]], ...f.inspection.slice(0, 3), foreign]);
     rejected.reviewJobId = 'quest_' + 'e'.repeat(24) + '.review_' + 'f'.repeat(20);
     await assert.rejects(() => recordReviewDecision(rejected,
-      { claimId, outcome: 'inconclusive', reason }), /not case-linked/);
+      { claimId, outcome: 'inconclusive', reason }), /sufficient case-linked/);
+  } finally { await f.cleanup(); }
+});
+
+test('partial case linkage remains candidate and records a scoped inconclusive decision', async () => {
+  const f = await fixture();
+  try {
+    const extraId = 'ui_observation:map_bbbbbbbbbbbbbbbbbbbbbbbb';
+    const reviewJobId = 'quest_' + '1'.repeat(24) + '.review_' + '2'.repeat(20);
+    const decisionId = 'quest_review_decision:review_' + sha(reviewJobId + '/' + claimId).slice(0, 24);
+    const reason = 'Only one of two direct supports was linked to a scoped case.';
+    const firstBatch = structuredClone(f.inspection[0]);
+    firstBatch[2].push({ out: extraId });
+    const basis = [firstBatch[0], firstBatch[2], firstBatch[3], firstBatch[4], firstBatch[5]];
+    const extra = { ...f.inspection[1][0][0], id: extraId,
+      source_id: 'another_job/extra' };
+    const decision = { id: decisionId, application: app, scope, context,
+      subject: claimId, outcome: 'inconclusive', reason,
+      evidence_refs: [observationId, extraId], evidence_verified: false,
+      verification_issue: 'structural_review_incomplete',
+      review_job_id: reviewJobId, reviewer: 'quest-reviewer' };
+    const config = f.withReplies([[[]], firstBatch, basis,
+      [[f.inspection[1][0][0], extra], []], [[], [], [], []], [[decision]]]);
+    config.reviewJobId = reviewJobId;
+    const result = await recordReviewDecision(config, { claimId, outcome: 'inconclusive', reason });
+    assert.equal(result.claimStanding, 'candidate');
+    assert.deepEqual(result.evidenceRefs, [observationId, extraId]);
+    assert.deepEqual(result.caseLinkedEvidenceRefs, [observationId]);
+    assert.equal(result.verificationIssue, 'structural_review_incomplete');
+    assert.equal(config.statements.some((statement) => statement.includes('standing_change')), false);
   } finally { await f.cleanup(); }
 });
