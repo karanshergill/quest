@@ -9,6 +9,9 @@ import { readScopeInventory } from './scope-inventory.mjs';
 
 const RECORD = /^[a-z_][a-z0-9_]*:[A-Za-z0-9_]+$/;
 const SHA256 = /^[a-f0-9]{64}$/;
+const CONTROL_ROUTE = /^\/(?:(?:[a-z]{2,30}|:path_[a-f0-9]{10})(?:\/:path_[a-f0-9]{10})?)?(?:\?tab=[a-z][a-z0-9_-]{0,39})?$/;
+const CONTROL_ROLES = new Set(['button', 'link', 'tab', 'menuitem', 'checkbox', 'radio',
+  'switch', 'combobox', 'textbox', 'searchbox']);
 const MAX = { cases: 1000, observations: 2000, interactions: 2000,
   captures: 6000, artifacts: 6000, supports: 6000, claims: 3000,
   covers: 6000, definitions: 1000, graph: 6000 };
@@ -42,7 +45,7 @@ function safeRoute(address, origin) {
     const route = segments.length === 0 ? '/' : segments.length === 1 ? `/${head}` :
       `/${head}/:path_${hash(u.pathname).slice(0, 10)}`;
     const rawTab = u.searchParams.get('tab');
-    const tab = rawTab && /^[a-z][a-z-]{0,39}$/.test(rawTab) ? rawTab : '';
+    const tab = rawTab && /^[a-z][a-z0-9_-]{0,39}$/.test(rawTab) ? rawTab : '';
     return route + (tab ? `?tab=${tab}` : '');
   } catch { return null; }
 }
@@ -92,6 +95,66 @@ async function selectByIds(config, table, fields, field, ids, name, max) {
 function safeRelative(relative) {
   return relative.split(path.sep).every((part) =>
     /^[A-Za-z0-9._-]{1,160}$/.test(part) && !part.includes('@'));
+}
+
+function safeControlRoute(value) {
+  if (typeof value !== 'string' || !CONTROL_ROUTE.test(value)) {
+    throw new Error('Unbounded control frontier route');
+  }
+  return value;
+}
+
+/** Copy only bounded, redacted leads; never export raw captures or URLs. */
+function exportControlFrontier(raw = {}) {
+  const routes = checkedRows(raw.routes ?? [], 'control routes', 50).slice(0, 50)
+    .map((route) => ({
+      key: safeControlRoute(route.key),
+      controlCount: Number.isInteger(route.controlCount) ? route.controlCount : null,
+      controlsTruncated: Boolean(route.controlsTruncated),
+      capturesWithoutParsedControls: Number.isInteger(route.capturesWithoutParsedControls) ?
+        route.capturesWithoutParsedControls : null,
+      controls: checkedRows(route.controls ?? [], 'control leads', 12).map((item) => ({
+        key: /^[a-f0-9]{20}$/.test(item.key ?? '') ? item.key : null,
+        role: CONTROL_ROLES.has(item.role) ? item.role : 'unknown',
+        label: scrub(item.label, 120), disabled: Boolean(item.disabled),
+        riskHint: ['disabled', 'consequential', 'input', 'unknown_effect'].includes(item.riskHint) ?
+          item.riskHint : 'unknown_effect',
+        evidenceIds: sortedIds((item.evidenceIds ?? []).slice(0, 3)),
+      })),
+    }));
+  const ambiguousInteractions = checkedRows(raw.ambiguousInteractions ?? [],
+    'ambiguous controls', 20).map((item) => ({
+    evidenceId: id(item.evidenceId), beforeEvidenceId: id(item.beforeEvidenceId),
+    afterEvidenceId: id(item.afterEvidenceId), routeKey: safeControlRoute(item.routeKey),
+    action: ['click', 'fill', 'press', 'select'].includes(item.action) ? item.action : 'unknown',
+    snapshotChanged: Boolean(item.snapshotChanged), effect: 'requires_review',
+  }));
+  const failures = checkedRows(raw.failures?.sample ?? [], 'control verification failures', 20)
+    .map((item) => ({ evidenceId: id(item.evidenceId), reason: scrub(item.reason, 40) }));
+  return {
+    status: scrub(raw.status, 40), routeCount: raw.routeCount ?? routes.length,
+    routes, moreRoutes: Boolean(raw.moreRoutes), moreControls: Boolean(raw.moreControls),
+    ambiguousInteractions, ambiguousInteractionCount: raw.ambiguousInteractionCount ??
+      ambiguousInteractions.length,
+    failures: { count: raw.failures?.count ?? failures.length, sample: failures },
+    observationsScanned: raw.observationsScanned ?? null,
+    observationsVerified: raw.observationsVerified ?? null,
+    interactionsScanned: raw.interactionsScanned ?? null,
+    unparsedCaptureCount: raw.unparsedCaptureCount ?? null,
+    parsingIncomplete: Boolean(raw.parsingIncomplete), truncated: Boolean(raw.truncated),
+    note: 'Derived controls are leads, not proof of exercise or safe action.',
+  };
+}
+
+function reviewerEvents(history) {
+  if (!Array.isArray(history)) return [];
+  return history.filter((event) => event?.by?.source === 'app_explorer' &&
+    event?.by?.name === 'quest-reviewer').slice(-20).map((event) => ({
+    from: scrub(event.from, 40), to: scrub(event.to, 40),
+    reason: scrub(event.reason, 240),
+    at: Number.isFinite(Date.parse(event.at)) ? new Date(event.at).toISOString() : null,
+    reviewer: 'quest-reviewer',
+  }));
 }
 
 /** Verify bytes without embedding the screenshot, snapshot, or receipt in the export. */
@@ -207,6 +270,11 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     id: id(item.id), standing: scrub(item.standing, 40), basis: scrub(item.basis, 40),
     source: scrub(item.source, 60), evidenceRefs: sortedIds(supportByClaim.get(id(item.id)) ?? []),
     covers: (coversByClaim.get(id(item.id)) ?? []).sort((a, b) => a.record.localeCompare(b.record)),
+    reviewerEvents: reviewerEvents(item.history),
+    activeByReviewer: item.standing === 'active' &&
+      item.history?.at?.(-1)?.to === 'active' &&
+      item.history?.at?.(-1)?.by?.source === 'app_explorer' &&
+      item.history?.at?.(-1)?.by?.name === 'quest-reviewer',
   })).sort((a, b) => a.id.localeCompare(b.id));
   const knownClaims = new Set(claims.map((item) => item.id));
   evidenceReferences.missingClaimRecords = sortedIds(supporting.map((item) => item.claim)
@@ -239,6 +307,10 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
       ...(item.purpose ? { purpose: scrub(item.purpose, 240) } : {}),
     })).sort((a, b) => a.id.localeCompare(b.id));
   }
+  const scopedFrontier = { ...inventory.frontier,
+    controls: exportControlFrontier(inventory.frontier?.controls) };
+  const activeByReviewer = claims.filter((item) => item.activeByReviewer).length;
+  const recordedReviewerEvents = claims.reduce((sum, item) => sum + item.reviewerEvents.length, 0);
   const document = {
     format: 'quest.black-box.handoff.v1', domain: new URL(origin).hostname,
     origin, application: `application:${plan.applicationId}`,
@@ -251,7 +323,7 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     inventory: { total: cases.length, counts: inventory.counts,
       coverage: inventory.coverage, checkMap: inventory.checkMap,
       gaps: inventory.gaps, claimStanding: inventory.claimStanding,
-      frontier: inventory.frontier, cases },
+      frontier: scopedFrontier, cases },
     definitions, graph, observations, interactions, captures, artifacts, claims,
     audit: {
       linkedObservations: observations.filter((item) => item.linkedToCase).length,
@@ -264,7 +336,12 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
       evidenceReferencesComplete: Object.values(evidenceReferences)
         .every((items) => items.length === 0),
       evidenceReferences,
-      independentReview: 'not performed',
+      independentReview: activeByReviewer ? 'partial recorded claim acceptance' :
+        'no accepted reviewer claim recorded',
+      claimReview: { recordedReviewerEvents, activeByReviewer,
+        candidatesRemaining: claims.filter((item) => item.standing === 'candidate').length,
+        inconclusiveOrDeclinedDecisions: 'not durably recorded',
+        scope: 'only case evidence reached claims with quest-reviewer history' },
     },
   };
   return { ...document, fingerprintSha256: hash(JSON.stringify(document)) };
@@ -283,7 +360,8 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
   const scope = id(`mapping_scope:${plan.scopeId}`);
   const context = id(`observation_context:${plan.contextId}`);
   const inventory = await inventoryReader({ ...config, applicationId: plan.applicationId,
-    contextId: plan.contextId, scopeId: plan.scopeId, allowedOrigin: parsed.origin });
+    contextId: plan.contextId, scopeId: plan.scopeId, allowedOrigin: parsed.origin,
+    evidenceRoot });
   const [cases, observations, interactions, features, screens, states, actions] = await Promise.all([
     select(config, `SELECT id, source_id, area, label, context, status, observed_context, evidence_refs, map_records FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id`, 'cases', MAX.cases),
     select(config, `SELECT id, source_id, address_shown, observed_at FROM ui_observation WHERE context = ${context} ORDER BY observed_at`, 'observations', MAX.observations),
@@ -312,7 +390,7 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
   const claimIds = sortedIds(supports.map((item) => item.in));
   const [artifacts, claims, covers] = await Promise.all([
     selectByIds(config, 'artifact', 'id, application, reference, sha256, availability', 'id', artifactIds, 'artifacts', MAX.artifacts),
-    selectByIds(config, 'claim', 'id, application, standing, basis, source', 'id', claimIds, 'claims', MAX.claims),
+    selectByIds(config, 'claim', 'id, application, standing, basis, source, history', 'id', claimIds, 'claims', MAX.claims),
     selectByIds(config, 'covers', 'id, in, out, values', 'in', claimIds, 'covers', MAX.covers),
   ]);
   if (artifacts.some((item) => id(item.application) !== application)) throw new Error('Foreign artifact in scoped evidence');
