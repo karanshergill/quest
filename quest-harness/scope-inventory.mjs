@@ -180,9 +180,12 @@ async function readControlLeads(config, observationRows, interactionRows) {
       riskHint: item.riskHint, evidenceIds: item.evidenceIds.slice(0, 3),
     })),
   }));
+  const unparsedCaptureCount = derived.routes.reduce((sum, route) =>
+    sum + route.capturesWithoutParsedControls, 0);
   return { status: 'verified_leads', routes,
     routeCount: derived.routes.length, moreRoutes: derived.routes.length > STATE_LIMIT,
     moreControls: routes.some((route) => route.controlsTruncated),
+    unparsedCaptureCount, parsingIncomplete: unparsedCaptureCount > 0,
     ambiguousInteractions: derived.ambiguousInteractions.slice(0, SAMPLE_LIMIT),
     ambiguousInteractionCount: derived.ambiguousInteractions.length,
     failures: { count: derived.failures.length, sample: derived.failures.slice(0, SAMPLE_LIMIT) },
