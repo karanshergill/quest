@@ -84,13 +84,20 @@ test('verified same-route controls and actions remain leads, not safe or complet
     assert.equal(JSON.stringify(result).includes('secret@example.com'), false);
     assert.equal(JSON.stringify(result).includes('hidden'), false);
     const windowed = await deriveControlFrontier({ origin, evidenceRoot: root,
-      observations: [observations[1]], interactions: [interaction] });
+      observations: [observations[1]], interactions: [interaction],
+      knownObservationIds: observations.map((item) => item.evidenceId) });
     assert.equal(windowed.observationsVerified, 1);
     assert.deepEqual(windowed.failures, []);
     assert.deepEqual(windowed.outOfWindowInteractions.map((item) => item.reason),
       ['endpoint_outside_verified_window']);
     assert.deepEqual(windowed.outOfWindowInteractions[0].endpointEvidenceIds,
       [observations[0].evidenceId]);
+    const dangling = await deriveControlFrontier({ origin, evidenceRoot: root,
+      observations: [observations[1]], interactions: [interaction],
+      knownObservationIds: [observations[1].evidenceId] });
+    assert.deepEqual(dangling.failures.map((item) => item.reason),
+      ['missing_verified_endpoints']);
+    assert.deepEqual(dangling.outOfWindowInteractions, []);
     observations[0].snapshotSha256 = '0'.repeat(64);
     const tampered = await deriveControlFrontier({ origin, evidenceRoot: root,
       observations, interactions: [interaction] });
