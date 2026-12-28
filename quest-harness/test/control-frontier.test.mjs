@@ -83,6 +83,14 @@ test('verified same-route controls and actions remain leads, not safe or complet
     assert.ok(result.routes[0].controls.every((item) => !Object.hasOwn(item, 'ref')));
     assert.equal(JSON.stringify(result).includes('secret@example.com'), false);
     assert.equal(JSON.stringify(result).includes('hidden'), false);
+    const windowed = await deriveControlFrontier({ origin, evidenceRoot: root,
+      observations: [observations[1]], interactions: [interaction] });
+    assert.equal(windowed.observationsVerified, 1);
+    assert.deepEqual(windowed.failures, []);
+    assert.deepEqual(windowed.outOfWindowInteractions.map((item) => item.reason),
+      ['endpoint_outside_verified_window']);
+    assert.deepEqual(windowed.outOfWindowInteractions[0].endpointEvidenceIds,
+      [observations[0].evidenceId]);
     observations[0].snapshotSha256 = '0'.repeat(64);
     const tampered = await deriveControlFrontier({ origin, evidenceRoot: root,
       observations, interactions: [interaction] });
