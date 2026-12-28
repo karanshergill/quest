@@ -183,7 +183,8 @@ export async function readScopeInventory(rawConfig) {
       cases: [], coverage: { ready: false, total: 0 }, gaps: { number: null, sample: [], more: false },
       checkMap: { number: null, rulesChecked: null },
       claimStanding: { basis: 'claims supporting inventoried case evidence', active: 0,
-        candidate: 0, disputed: 0, withdrawn: 0, other: 0, linkedEvidenceCount: 0 },
+        candidate: 0, disputed: 0, withdrawn: 0, other: 0, linkedEvidenceCount: 0,
+        candidateClaimIds: [] },
       frontier: emptyFrontier() };
   }
   const [caseRows, coverage, gaps, check] = await sql(config, [
@@ -221,7 +222,10 @@ export async function readScopeInventory(rawConfig) {
   }
   const claimStanding = { basis: 'claims supporting inventoried case evidence',
     active: 0, candidate: 0, disputed: 0, withdrawn: 0, other: 0,
-    linkedEvidenceCount: evidenceIds.length };
+    linkedEvidenceCount: evidenceIds.length,
+    candidateClaimIds: claimRows.filter((item) => item.standing === 'candidate')
+      .map((item) => idText(item.id)).sort(),
+  };
   for (const claim of claimRows) {
     const standing = claim.standing;
     claimStanding[['active', 'candidate', 'disputed', 'withdrawn'].includes(standing) ? standing : 'other']++;
