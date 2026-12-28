@@ -65,17 +65,19 @@ Treat raw definitions and candidate or withdrawn claims as unverified; only acti
 supported definitions in the matching account context count as mapped knowledge.
 Definition standing alone does not prove a state in the current account context.
 For a map slice, do not browse or write until that read succeeds. Use the browser tools to observe the live
-UI and save raw captures. Use list_scoped_links to discover visible navigation. Then use
+UI and save raw captures. Use list_scoped_links for visible navigation and
+query_scoped_elements for controls, tabs, menus, and forms that links omit. After a
+before capture, use the returned short-lived element refs for interact_page. Then use
 record_map_presence to link captures, observations, states, and candidate claims in
 SurrealDB. For an exercised UI action, capture a before observation, use interact_page,
 capture an after observation, record both, and use record_map_ui_transition with its
 verified receipt. The database tools check evidence bytes and mapping gaps. Never claim
 a workflow transition from presence alone, or a durable outcome or at_rest from a single
 capture. Do not invent unseen routes, roles, or populated states.
-For each delegated unvisited case actually observed, call record_map_case_progress with that
-case's source ID and this job's recorded UI observation and interaction IDs. A discovery
-slice has an empty delegated case queue; its newly registered cases stay unvisited until
-the coordinator delegates them in a subsequent map slice. Case progress moves
+For each delegated unvisited case or case registered from this discovery job's verified
+capture, call record_map_case_progress with its source ID and this job's recorded UI
+observation and interaction IDs. A discovery slice has an empty delegated queue; only
+cases it registered from its own verified captures can progress in that job. Case progress moves
 unvisited to observed_unmapped with typed evidence; it never reconciles the case or
 accepts candidate claims. Leave unobserved cases unvisited and report the difference.
 Report record IDs, evidence references, candidate versus active standing, unresolved cases,
