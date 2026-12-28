@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { importCaidoMetadata } from './caido-network.mjs';
+import { connectCaidoProject } from './caido-phase.mjs';
 import { normalizeDomain } from './mapper-bootstrap.mjs';
 
 function argumentsFor(argv) {
@@ -23,42 +24,16 @@ async function main() {
     path.join(os.homedir(), '.local/share/quest-harness/operator.json');
   const config = JSON.parse(await fs.readFile(operatorFile, 'utf8'));
   const caido = config.caido;
-  if (!caido?.url || !caido?.patFile) {
-    throw new Error('Private operator config needs caido.url and caido.patFile');
-  }
-  const instance = new URL(caido.url);
-  if (!['127.0.0.1', 'localhost', '[::1]'].includes(instance.hostname) || instance.protocol !== 'http:') {
-    throw new Error('Caido SDK must connect to a local HTTP instance');
-  }
+  if (!caido) throw new Error('Private operator config needs caido settings');
   const password = config.surreal.password ??
     (await fs.readFile(config.surreal.passwordFile, 'utf8')).trim();
-  const pat = (await fs.readFile(caido.patFile, 'utf8')).trim();
-  if (!pat) throw new Error('Caido PAT file is empty');
-  const [{ Client }, { gql }] = await Promise.all([
-    import('@caido/sdk-client'), import('@urql/core'),
-  ]);
-  const cacheFile = caido.cacheFile ?? path.join(os.homedir(), '.local/share/quest-harness/caido-token.json');
-  await fs.mkdir(path.dirname(cacheFile), { recursive: true, mode: 0o700 });
-  process.umask(0o077);
-  const client = new Client({ url: instance.href, auth: { pat, cache: { file: cacheFile } } });
-  await client.connect();
-  // Verify the currently open project instead of trusting a typed project ID.
-  const current = await client.graphql.query(gql`
-    query QuestCurrentProject { currentProject { project { id } } }
-  `);
-  const projectKey = current.currentProject?.project?.id;
-  if (typeof projectKey !== 'string' || !projectKey ||
-      (caido.projectKey && String(caido.projectKey) !== projectKey)) {
-    throw new Error('Caido current project is missing or does not match private operator binding');
-  }
+  const { client, projectKey, instanceKey } = await connectCaidoProject(caido);
   const result = await importCaidoMetadata({
-    client, domain, projectKey,
-    instanceKey: String(caido.instanceKey ?? instance.origin),
+    client, domain, projectKey, instanceKey,
     surreal: { ...config.surreal, password },
     evidenceRoot: config.browser.evidenceRoot,
     limit: caido.maxRequests ?? 200, apply,
   });
-  try { await fs.chmod(cacheFile, 0o600); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   console.log(JSON.stringify(result));
 }
 
