@@ -67,11 +67,27 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
     assert.equal(result.claims[0].standing, 'candidate');
     assert.deepEqual(result.artifacts.map((item) => item.status), ['verified', 'verified']);
     assert.equal(result.audit.independentReview, 'not performed');
+    assert.equal(result.audit.evidenceReferencesComplete, false);
+    assert.deepEqual(result.audit.evidenceReferences, {
+      missingCaseEvidence: [],
+      incompleteObservationCaptures: ['ui_observation:map_second'],
+      missingInteractionReceipts: ['interaction_occurrence:map_action'],
+      missingArtifactRecords: [],
+      missingClaimRecords: [],
+    });
     assert.equal((await assembleHandoff(data)).fingerprintSha256, result.fingerprintSha256);
     const encoded = JSON.stringify(result);
     assert.equal(encoded.includes('secret@example.com'), false);
     assert.equal(encoded.includes('sensitive-person'), false);
     assert.equal(encoded.includes('private screenshot bytes'), false);
+    rows.captures.push({ id: 'captured_in:map_missing', in: 'interaction_occurrence:map_action',
+      out: 'artifact:map_missing', position: 1 });
+    rows.supports.push({ in: 'claim:map_missing', out: 'ui_observation:map_first' });
+    rows.cases[0].evidence_refs.push('ui_observation:map_absent');
+    const dangling = await assembleHandoff(data);
+    assert.deepEqual(dangling.audit.evidenceReferences.missingArtifactRecords, ['artifact:map_missing']);
+    assert.deepEqual(dangling.audit.evidenceReferences.missingClaimRecords, ['claim:map_missing']);
+    assert.deepEqual(dangling.audit.evidenceReferences.missingCaseEvidence, ['ui_observation:map_absent']);
     await writeFile(screenshot, 'changed bytes');
     const changed = await artifactManifest(rows.artifacts, rows.captures, root);
     assert.equal(changed.find((item) => item.id === 'artifact:map_image').status, 'hash_mismatch');
