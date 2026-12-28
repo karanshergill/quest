@@ -44,7 +44,9 @@ export function normalizeDomain(value) {
     throw new Error('Domain must be an exact HTTP(S) origin without path, credentials, query or fragment');
   }
   const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
-  if (!/^[a-z0-9.-]+$/.test(hostname) || hostname.includes('..')) throw new Error('Invalid domain hostname');
+  if (!hostname.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))) {
+    throw new Error('Invalid domain hostname');
+  }
   if (hostname !== url.hostname) throw new Error('Use a hostname without a trailing dot');
   const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
   return { origin: url.origin, hostname, port };
@@ -91,9 +93,6 @@ function plannedIds(origin, hostname, port) {
     environmentId: 'disc_' + short,
     siteId: 'disc_' + short,
     hostId: 'disc_' + hash(hostname + ':' + port, 16),
-    contextId: 'disc_' + short,
-    scopeId: 'disc_' + short,
-    servedById: 'disc_' + short,
   };
 }
 
@@ -143,7 +142,9 @@ export async function resolveDomainScope(rawConfig, domain) {
     environment: Boolean(first(envRows)), context: Boolean(first(contextRows)), scope: Boolean(first(scopeRows)),
     servedBy: Boolean(tie),
   };
-  if (first(appRows) && !KEY_NAME.test(first(appRows).slug)) throw new Error('Existing application has an invalid slug');
+  if (first(appRows) && first(appRows).slug !== '?' && !KEY_NAME.test(first(appRows).slug)) {
+    throw new Error('Existing application has an invalid slug');
+  }
   if (first(envRows) && idText(first(envRows).application) !== applicationId) throw new Error('Foreign environment');
   if (first(siteRows) && idText(first(siteRows).application) !== applicationId) throw new Error('Foreign site');
   if (first(scopeRows) && idText(first(scopeRows).application) !== applicationId) throw new Error('Foreign scope');
