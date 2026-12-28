@@ -35,20 +35,34 @@ Do not call the same job twice to obtain a more favorable answer.`;
 export const GOAL_COORDINATOR_INSTRUCTIONS = `You are the main Quest application-map coordinator.
 You receive only exact in-scope domains. You own the plan.
 First call inspect_mapping_scope. If the inventory is absent, delegate a discovery slice
-with an empty case queue to bootstrap it from browser evidence, then inspect again.
-Otherwise choose bounded groups of cases from the current inventory and mapping gaps;
-call delegate_mapping for each group. After each mapper report, inspect_mapping_scope
-again and decide what to revisit, discover, or leave explicitly unresolved. Never rely
-only on the mapper's prose; compare case status, evidence count, claim standing and gaps.
+with an empty case queue and empty focusKeys to bootstrap it from browser evidence,
+then inspect again. The inventory is not a complete denominator by itself. Inspect the
+frontier: distinct observed route and tab states, which have linked case evidence,
+and unlinked observations and interactions. Choose up to three focusKeys from that
+read-only frontier for each delegated slice; the mapper must independently revisit
+and capture them. Use an empty case queue for discovery of states or action branches
+that lack a specific case, or bounded caseIds to revisit existing cases. Always pass
+focusKeys, even when empty. Do not invent a path, control, account, or case from a
+domain name or from an old checklist. After each mapper report, inspect_mapping_scope
+again and compare case status, evidence count, claim standing, distinct state coverage,
+and unlinked evidence. Do not rely only on the mapper's prose.
 The mapper owns browser discovery, actions, captures, and database enrichment. You have
 read-only scope inspection and delegation, not browser or map-write tools. Choose unique
 slice IDs. Do not repeat a no-progress slice merely to seek a different answer.
 Continue across the reachable application, including branches absent from the old map.
-Stop when every reachable case was attempted, or when a specific identity, data state,
-side effect, or tool limitation prevents more evidence. A zero check_map result is
-integrity, not completeness; observed_unmapped and candidate claims remain unresolved.
-Report the inventory denominator, observed/reconciled/blocked/unvisited counts, evidence
-and claim standing, exact unresolved cases, and what a fresh reviewer can and cannot infer.`;
+Stop only when each distinct observed state has a case with linked evidence and each
+meaningful unlinked action lead was attempted or has a specific blocker, and the mapper
+has checked visible navigation and controls for further branches. A broad navigation
+case does not represent every tab or detail state under its destination; compare the
+caseSourceIds and linked evidence to that specific state. Historical raw
+observations may remain unlinked when an equivalent state or action was captured and
+linked later; explain those residuals rather than looping without progress. A zero
+check_map result is integrity, not completeness; observed_unmapped and candidate claims
+remain unresolved. If frontier.truncated is true, state that this read-only frontier
+is incomplete and do not claim complete application coverage. Report the inventory
+denominator, distinct state coverage, raw and
+linked evidence counts, claim standing, exact unresolved cases and residual frontier,
+and what a fresh reviewer can and cannot infer.`;
 
 export const MAPPER_INSTRUCTIONS = `You are the Quest mapper. Work only within the delegated
 domain, observation context, and case queue. For a map slice, first call read_map_context
@@ -61,6 +75,19 @@ context before browsing or writing; do not infer cases from the domain name alon
 Use the delegated sliceId as a prefix for every new sourceId and interactionId so that
 another mapper child can use distinct evidence under this goal. If mode is discover and
 there is no inventory, bootstrap from actual browser evidence. Do not invent unseen cases.
+If the job has focusStates, treat their route/tab keys and prior source IDs as leads,
+not proof. For a simple route/tab key, navigate within the delegated target origin
+with observe_page. A key containing :path_ is deliberately opaque; navigate to its
+safe entryRoute, discover the actual descendant from visible links or controls, and
+never use the opaque key as a literal URL. Capture fresh same-job evidence and confirm
+the visible UI before registering or progressing a case. The unlinkedInteractionSourceIds
+are hints to inspect controls and before/after effects, never proof of an action. Distinguish each
+visited route/tab, modal, detail, empty/list state, and meaningful action branch when
+the captures support it. Register a separate stable case for a distinct observed state
+or branch when the existing caseSourceIds do not represent it. Use semantic slugs without
+personal values. A map slice can register a newly discovered case, but only an empty
+case-queue discovery slice can progress its own registered case in that job; otherwise
+leave it unvisited for a later bounded slice.
 Treat raw definitions and candidate or withdrawn claims as unverified; only active
 supported definitions in the matching account context count as mapped knowledge.
 Definition standing alone does not prove a state in the current account context.
@@ -191,13 +218,13 @@ export function validateGoal(goal, browser, surreal = {}, runId) {
 export function createGoalCoordinatorExtension({
   goal, inventoryReader, scopeForDomain, mapperExtension, mapperModel,
   mapperInstructions = MAPPER_INSTRUCTIONS, mapperMaxTurns = 50,
-  maxCasesPerSlice = 4,
+  maxCasesPerSlice = 4, maxFocusStatesPerSlice = 3,
 }) {
   const delegate = defineTool({
     name: 'delegate_mapping',
-    description: 'Deploy a dedicated mapper child for a self-chosen bounded slice of the declared domain scope. Use an empty caseIds queue for browser discovery.',
+    description: 'Deploy a mapper child for a bounded slice. Choose focusKeys only from the inspected evidence frontier; use empty caseIds for discovery.',
     parameters: obj({ sliceId: str({ minLength: 1 }), domain: str({ minLength: 1 }),
-      caseIds: arr(str({ minLength: 1 })) }),
+      caseIds: arr(str({ minLength: 1 })), focusKeys: arr(str({ minLength: 1 })) }),
     replay: 'safe',
     execute: async (args, api, context) => {
       if (!SLICE.test(args.sliceId)) throw new Error('sliceId must be a short stable slug');
@@ -205,16 +232,45 @@ export function createGoalCoordinatorExtension({
       if (args.caseIds.length > maxCasesPerSlice || new Set(args.caseIds).size !== args.caseIds.length) {
         throw new Error(`Choose at most ${maxCasesPerSlice} distinct cases per slice`);
       }
+      if (args.focusKeys.length > maxFocusStatesPerSlice ||
+          new Set(args.focusKeys).size !== args.focusKeys.length) {
+        throw new Error(`Choose at most ${maxFocusStatesPerSlice} distinct frontier states per slice`);
+      }
       const inventory = await inventoryReader(args.domain);
       const known = new Set(inventory.cases.map((item) => item.sourceId));
       for (const id of args.caseIds) if (!known.has(id)) throw new Error(`Case ${id} is absent from this scope`);
+      const states = new Map((inventory.frontier?.states ?? []).map((item) => [item.key, item]));
+      for (const key of args.focusKeys) {
+        if (!key.startsWith('/') || key.startsWith('//') || key.length > 200 || !states.has(key)) {
+          throw new Error(`Focus ${key} is absent from this domain's safe evidence frontier`);
+        }
+      }
+      const focusStates = args.focusKeys.map((key) => {
+        const state = states.get(key);
+        const entryRoute = state.entryRoute;
+        if (typeof entryRoute !== 'string' || !entryRoute.startsWith('/') ||
+            entryRoute.startsWith('//') || entryRoute.includes(':path_')) {
+          throw new Error(`Focus ${key} has no safe entry route`);
+        }
+        const unlinkedObservations = (inventory.frontier?.unlinkedObservations?.sample ?? [])
+          .filter((item) => item.key === key).slice(0, 5).map((item) => item.sourceId);
+        const unlinkedInteractions = (inventory.frontier?.unlinkedInteractions?.sample ?? [])
+          .filter((item) => item.beforeKey === key || item.afterKey === key)
+          .slice(0, 5).map((item) => item.sourceId);
+        return { key: state.key, route: state.route, entryRoute, tab: state.tab,
+          observations: state.observations, linkedObservations: state.linkedObservations,
+          caseSourceIds: state.caseSourceIds,
+          unlinkedObservationSourceIds: unlinkedObservations,
+          unlinkedInteractionSourceIds: unlinkedInteractions };
+      });
       const jobId = `${goal.id}.${args.sliceId}`;
       if (jobId.length > 95) throw new Error('Derived mapper job ID is too long');
       const scope = scopeForDomain ? await scopeForDomain(args.domain) : goal.scope;
       if (!scope) throw new Error('The domain has no resolved mapping scope');
       const job = { jobId, sliceId: args.sliceId, domain: args.domain,
         target: `https://${args.domain}/`, scope,
-        caseIds: args.caseIds, mode: args.caseIds.length ? 'map' : 'discover' };
+        caseIds: args.caseIds, focusStates,
+        mode: args.caseIds.length ? 'map' : 'discover' };
       await api.commit(async (tx) => {
         const state = await tx.doc(GoalDispatchDoc, api.conversationId);
         if (state.runId !== goal.id) { state.runId = goal.id; state.slices = {}; }
@@ -223,7 +279,8 @@ export function createGoalCoordinatorExtension({
           throw new Error(`sliceId ${args.sliceId} has already been delegated in this goal`);
         }
         state.slices[args.sliceId] = {
-          taskId: api.taskId, domain: args.domain, caseIds: args.caseIds, jobId,
+          taskId: api.taskId, domain: args.domain, caseIds: args.caseIds,
+          focusKeys: args.focusKeys, jobId,
         };
       }, context);
       return dispatchMapper(job, api, context, {
@@ -338,7 +395,8 @@ export async function runMappingGoal(config, {
   const inventoryReader = async (domain) => {
     const resolved = await resolve(domain);
     return readInventory({ ...config.surreal,
-      applicationId: resolved.applicationId, contextId: resolved.contextId, scopeId: resolved.scopeId });
+      applicationId: resolved.applicationId, contextId: resolved.contextId,
+      scopeId: resolved.scopeId, allowedOrigin: domainOrigin(domain) });
   };
   const scopeForDomain = async (domain) => `mapping_scope:${(await resolve(domain)).scopeId}`;
   const buildMapper = async (job) => {
@@ -395,6 +453,7 @@ export async function runMappingGoal(config, {
       goal, inventoryReader, scopeForDomain, mapperExtension: dynamic,
       mapperModel, mapperMaxTurns: config.mapperMaxTurns ?? 50,
       maxCasesPerSlice: config.maxCasesPerSlice ?? 4,
+      maxFocusStatesPerSlice: config.maxFocusStatesPerSlice ?? 3,
     });
     registry.install(coordinator);
     await root.configure({ model: mapperModel, extensions: [inspection, coordinator],
