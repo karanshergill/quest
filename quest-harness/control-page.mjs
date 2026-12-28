@@ -66,7 +66,8 @@ export async function readVerifiedControlPage({
       .filter((item) => item.routeKey === routeKey).slice(0, 5)
       .map((item) => ({ evidenceId: item.evidenceId,
         beforeEvidenceId: item.beforeEvidenceId, afterEvidenceId: item.afterEvidenceId,
-        action: item.action, snapshotChanged: item.snapshotChanged })),
+        action: item.action, attemptedControlKey: item.attemptedControlKey ?? null,
+        snapshotChanged: item.snapshotChanged })),
     verification: {
       observationsVerified: frontier.observationsVerified,
       failures: frontier.failures.length,
