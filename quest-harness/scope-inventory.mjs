@@ -75,7 +75,10 @@ function emptyFrontier() {
     unlinkedObservations: { count: 0, sample: [] },
     unlinkedInteractions: { count: 0, sample: [] }, truncated: false,
     controls: { status: 'empty', routes: [], ambiguousInteractions: [],
-      failures: { count: 0, sample: [] } } };
+      failures: { count: 0, sample: [] }, outOfWindowInteractionCount: 0,
+      outOfWindowInteractions: { count: 0, sample: [] }, sourceWindow: null,
+      sourceTruncated: null, snapshotCutoff: null, newerEvidenceDeferred: null,
+      observedStateCount: 0, unrepresentedObservedStates: { count: 0, sample: [], more: false } } };
 }
 
 /** A bounded route key contains no URL host, arbitrary query, fragment, or free text. */
@@ -100,7 +103,10 @@ function routeState(address, allowedOrigin) {
 export async function readControlLeads(config, observationRows, interactionRows) {
   if (!config.allowedOrigin || !path.isAbsolute(config.evidenceRoot ?? '')) {
     return { status: 'unavailable', reason: 'evidence_root_or_origin_missing',
-      routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] } };
+      routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] },
+      outOfWindowInteractionCount: 0, outOfWindowInteractions: { count: 0, sample: [] },
+      sourceWindow: null, sourceTruncated: null,
+      snapshotCutoff: null, newerEvidenceDeferred: null, truncated: true };
   }
   const recent = (rows) => [...rows].sort((a, b) =>
     (Date.parse(b.observed_at) || 0) - (Date.parse(a.observed_at) || 0));
@@ -113,6 +119,7 @@ export async function readControlLeads(config, observationRows, interactionRows)
   const observations = eligibleObservations.slice(0, CONTROL_SCAN_LIMIT);
   const interactions = eligibleInteractions.slice(0, CONTROL_SCAN_LIMIT);
   const sourceWindow = { observationLimit: CONTROL_SCAN_LIMIT,
+    interactionLimit: CONTROL_SCAN_LIMIT,
     observationsOmittedAtLeast: Math.max(0, eligibleObservations.length - observations.length),
     interactionsOmittedAtLeast: Math.max(0, eligibleInteractions.length - interactions.length) };
   const sourceTruncated = sourceWindow.observationsOmittedAtLeast > 0 ||
@@ -129,7 +136,9 @@ export async function readControlLeads(config, observationRows, interactionRows)
     `SELECT in, out, position, content FROM captured_in WHERE in IN [${occurrenceIds.join(',')}] LIMIT ${maxLinks + 1};`);
   if (links.length > maxLinks) return { status: 'truncated', reason: 'capture_links_exceed_bound',
     routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] },
-    truncated: true };
+    outOfWindowInteractionCount: 0, outOfWindowInteractions: { count: 0, sample: [] },
+    sourceWindow, sourceTruncated: true,
+    snapshotCutoff: null, newerEvidenceDeferred: null, truncated: true };
   const artifactIds = [...new Set(links.map((row) => idText(row.out)))];
   if (artifactIds.some((value) => !/^artifact:[a-z][a-z0-9_]{0,79}$/.test(value))) {
     throw new Error('Control frontier contains an invalid artifact reference');
@@ -178,7 +187,9 @@ export async function readControlLeads(config, observationRows, interactionRows)
   } catch (error) {
     return { status: 'unavailable', reason: 'evidence_root_unreadable',
       routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] },
-      truncated: true };
+      outOfWindowInteractionCount: 0, outOfWindowInteractions: { count: 0, sample: [] },
+      sourceWindow, sourceTruncated,
+      snapshotCutoff: null, newerEvidenceDeferred: null, truncated: true };
   }
   const routes = derived.routes.slice(0, STATE_LIMIT).map((route) => ({
     key: route.key, controlCount: route.controlCount,
