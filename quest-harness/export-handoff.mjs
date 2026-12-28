@@ -14,7 +14,8 @@ const CONTROL_ROLES = new Set(['button', 'link', 'tab', 'menuitem', 'checkbox', 
   'switch', 'combobox', 'textbox', 'searchbox']);
 const MAX = { cases: 1000, observations: 2000, interactions: 2000,
   captures: 6000, artifacts: 6000, supports: 6000, claims: 3000,
-  covers: 6000, definitions: 1000, graph: 6000, reviewDecisions: 3000 };
+  covers: 6000, definitions: 1000, graph: 6000, reviewDecisions: 3000,
+  networkArtifacts: 500 };
 const first = (rows) => Array.isArray(rows) ? rows[0] : rows;
 const idText = (value) => typeof value === 'string' ? value :
   value?.tb && value?.id !== undefined ? `${value.tb}:${value.id}` :
@@ -200,8 +201,70 @@ export async function artifactManifest(artifacts, captureRows, evidenceRoot) {
   return manifest;
 }
 
+/**
+ * Proxy captures remain separate from browser observations and claims. The audit
+ * verifies only a bounded set of redacted metadata files for this exact origin.
+ */
+export async function caidoEvidenceAudit(artifacts, evidenceRoot, origin, configured = false,
+  truncated = false) {
+  const rows = checkedRows(artifacts, 'network artifacts', MAX.networkArtifacts);
+  const manifest = await artifactManifest(rows, [], evidenceRoot);
+  const byId = new Map(rows.map((row) => [id(row.id), row]));
+  const sample = [];
+  const statusCounts = {};
+  let verified = 0;
+  for (const item of manifest) {
+    let status = item.status;
+    let lead = null;
+    if (status === 'verified') {
+      try {
+        const row = byId.get(item.id);
+        if (row.source !== 'caido' || row.artifact_type !== 'traffic metadata') {
+          throw new Error('invalid source');
+        }
+        // Re-read and rehash: a file may have changed after manifest verification.
+        const bytes = await readFile(path.join(evidenceRoot, item.relativePath));
+        if (hash(bytes) !== item.expectedSha256) throw new Error('changed');
+        const metadata = JSON.parse(bytes.toString('utf8'));
+        if (metadata.format !== 'quest-caido-metadata-v1' ||
+            metadata.origin !== origin || metadata.rawOmitted !== true ||
+            !/^[A-Za-z0-9_-]{1,80}$/.test(metadata.caidoRequestId) ||
+            !/^[A-Z]{2,16}$/.test(metadata.method) ||
+            (metadata.status != null && (!Number.isInteger(metadata.status) ||
+              metadata.status < 100 || metadata.status > 599)) ||
+            !Number.isFinite(Date.parse(metadata.observedAt))) {
+          throw new Error('invalid metadata');
+        }
+        verified++;
+        lead = { artifactId: item.id, relativePath: item.relativePath,
+          sha256: item.expectedSha256, requestId: metadata.caidoRequestId,
+          observedAt: new Date(metadata.observedAt).toISOString(),
+          method: metadata.method, responseStatus: metadata.status ?? null,
+          pathShape: /^\\/(?:\\:segment(?:\\/|$))*$/.test(metadata.pathShape) ?
+            metadata.pathShape : null };
+      } catch {
+        status = 'invalid_or_changed_metadata';
+      }
+    }
+    statusCounts[status] = (statusCounts[status] ?? 0) + 1;
+    if (lead && sample.length < 50) sample.push(lead);
+  }
+  return {
+    status: !rows.length ? 'no_scoped_metadata' :
+      verified ? 'metadata_only' : 'unverified_metadata',
+    operatorConfigured: Boolean(configured),
+    artifactsScanned: rows.length, verifiedArtifacts: verified,
+    artifactStatus: statusCounts, sample,
+    sampleTruncated: verified > sample.length,
+    queryTruncated: Boolean(truncated),
+    browserCorrelation: 'not established',
+    claimBoundary: 'Transport metadata does not establish UI behavior, identity, endpoint semantics, or business outcome.',
+  };
+}
+
 /** Pure assembly is useful for a browser-free independent reviewer and tests. */
-export async function assembleHandoff({ origin, plan, inventory, rows, evidenceRoot }) {
+export async function assembleHandoff({ origin, plan, inventory, rows, evidenceRoot,
+  networkArtifacts = [], caidoConfigured = false, networkTruncated = false }) {
   const cases = checkedRows(rows.cases, 'cases', MAX.cases).map((item) => ({
     id: id(item.id), sourceId: scrub(item.source_id, 160), area: scrub(item.area, 100),
     label: scrub(item.label), context: scrub(item.context, 100), status: scrub(item.status, 40),
@@ -231,6 +294,8 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     })).sort((a, b) => a.id.localeCompare(b.id));
   const artifacts = await artifactManifest(checkedRows(rows.artifacts, 'artifacts', MAX.artifacts),
     captures, evidenceRoot);
+  const networkEvidence = await caidoEvidenceAudit(networkArtifacts, evidenceRoot, origin,
+    caidoConfigured, networkTruncated);
   const captureByEvidence = new Map();
   for (const item of captures) {
     if (!captureByEvidence.has(item.in)) captureByEvidence.set(item.in, []);
@@ -343,7 +408,7 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     context: `observation_context:${plan.contextId}`,
     scope: `mapping_scope:${plan.scopeId}`,
     boundary: { identity: 'unknown unless independently verified',
-      otherRoles: 'not observed in this context', proxyContracts: 'not exported',
+      otherRoles: 'not observed in this context', proxyContracts: 'metadata leads only',
       completeness: 'not asserted', definitions: 'scoped evidence or case linked only' },
     inventory: { total: cases.length, counts: inventory.counts,
       coverage: inventory.coverage, checkMap: inventory.checkMap,
@@ -352,6 +417,7 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     definitions, graph, observations, interactions, captures, artifacts, claims,
     reviewDecisions,
     audit: {
+      networkEvidence,
       linkedObservations: observations.filter((item) => item.linkedToCase).length,
       unlinkedObservations: observations.filter((item) => !item.linkedToCase).length,
       linkedInteractions: interactions.filter((item) => item.linkedToCase).length,
@@ -424,7 +490,15 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
   ]);
   if (artifacts.some((item) => id(item.application) !== application)) throw new Error('Foreign artifact in scoped evidence');
   if (claims.some((item) => id(item.application) !== application)) throw new Error('Foreign claim in scoped evidence');
+  const [networkRows] = await sql(config, `SELECT id, application, source, artifact_type, reference, sha256 FROM artifact WHERE application = ${application} AND source = 'caido' AND artifact_type = 'traffic metadata' ORDER BY id LIMIT ${MAX.networkArtifacts + 1};`);
+  const networkAll = checkedRows(networkRows, 'network artifacts', MAX.networkArtifacts + 1);
+  const networkTruncated = networkAll.length > MAX.networkArtifacts;
+  const networkArtifacts = networkAll.slice(0, MAX.networkArtifacts);
+  if (networkArtifacts.some((item) => id(item.application) !== application)) {
+    throw new Error('Foreign network artifact in scoped evidence');
+  }
   return assembleHandoff({ origin: parsed.origin, plan, inventory, evidenceRoot,
+    networkArtifacts, networkTruncated, caidoConfigured: Boolean(operator.caido?.url && operator.caido?.patFile),
     rows: { cases, observations: scopedObservations, interactions: scopedInteractions,
       captures, artifacts, supports, claims, reviewDecisions,
       covers, features, screens, states, actions, instanceOf, hasScreen, offers, leadsTo } });
@@ -447,7 +521,8 @@ async function main() {
   await writeFile(destination, JSON.stringify(result, null, 2) + '\n', { mode: 0o600 });
   process.stdout.write(JSON.stringify({ destination, fingerprintSha256: result.fingerprintSha256,
     cases: result.inventory.total, artifactStatus: result.audit.artifactStatus,
-    independentReview: result.audit.independentReview }) + '\n');
+    independentReview: result.audit.independentReview,
+    networkEvidence: result.audit.networkEvidence.status }) + '\n');
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
