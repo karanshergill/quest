@@ -154,3 +154,123 @@ test('exact reviewer replay returns active without another standing change', asy
     assert.equal(config.statements.some((statement) => statement.includes('standing_change')), false);
   } finally { await f.cleanup(); }
 });
+
+async function navigationFixture() {
+  const evidenceRoot = await mkdtemp(path.join(tmpdir(), 'quest-review-nav-'));
+  const jobId = 'review_navigation_01';
+  const dir = path.join(evidenceRoot, `job-${sha(jobId).slice(0, 16)}`);
+  await mkdir(dir);
+  const beforeId = 'ui_observation:map_bbbbbbbbbbbbbbbbbbbbbbbb';
+  const afterId = 'ui_observation:map_cccccccccccccccccccccccc';
+  const interactionId = 'interaction_occurrence:map_dddddddddddddddddddddddd';
+  const actionId = 'action:map_bbbbbbbbbbbbbbbbbbbbbbbb';
+  const beforeState = 'ui_state:map_bbbbbbbbbbbbbbbbbbbbbbbb';
+  const afterState = 'ui_state:map_cccccccccccccccccccccccc';
+  const offerId = 'offers:map_bbbbbbbbbbbbbbbbbbbbbbbb';
+  const leadId = 'leads_to:map_bbbbbbbbbbbbbbbbbbbbbbbb';
+  const navClaim = 'claim:map_transition_bbbbbbbbbbbbbbbbbbbbbbbb';
+  const beforeUrl = 'https://fixture.example/home?tab=contracts';
+  const afterUrl = 'https://fixture.example/home?tab=offers';
+  const beforeAt = '2026-12-29T12:00:00.000Z';
+  const performedAt = '2026-12-29T12:00:01.000Z';
+  const afterAt = '2026-12-29T12:00:02.000Z';
+  const artifacts = [];
+  const captures = [];
+  for (const [sourceId, observationId, address, at, heading] of [
+    ['before', beforeId, beforeUrl, beforeAt, 'heading Contracts tab'],
+    ['after', afterId, afterUrl, afterAt, 'heading Offers tab'],
+  ]) {
+    const screenshotPath = path.join(dir, `${sourceId}.png`);
+    const snapshotPath = path.join(dir, `${sourceId}.txt`);
+    const imageBytes = Buffer.from(`image ${sourceId}`);
+    const textBytes = Buffer.from(heading);
+    await writeFile(screenshotPath, imageBytes);
+    await writeFile(snapshotPath, textBytes);
+    await writeFile(path.join(dir, `${sourceId}.json`), JSON.stringify({
+      sourceId, url: address, title: sourceId, capturedAt: at,
+      screenshotPath, screenshotSha256: sha(imageBytes),
+      snapshotPath, snapshotSha256: sha(textBytes),
+    }));
+    for (const [kind, filename, bytes, position] of [
+      ['image', screenshotPath, imageBytes, 'screenshot'],
+      ['tree', snapshotPath, textBytes, 'accessibility snapshot'],
+    ]) {
+      const artifactId = `artifact:${sourceId}_${kind}`;
+      artifacts.push({ id: artifactId, application: app, source: 'app_explorer',
+        reference: filename, sha256: sha(bytes), availability: 'available' });
+      captures.push({ in: observationId, out: artifactId, position });
+    }
+  }
+  const receiptPath = path.join(dir, 'click-offers.interaction.json');
+  const receipt = Buffer.from(JSON.stringify({
+    interactionId: 'click-offers', status: 'performed', action: 'click',
+    url: beforeUrl, resultUrl: afterUrl, performedAt,
+  }));
+  await writeFile(receiptPath, receipt);
+  artifacts.push({ id: 'artifact:receipt', application: app, source: 'app_explorer',
+    reference: receiptPath, sha256: sha(receipt), availability: 'available' });
+  captures.push({ in: interactionId, out: 'artifact:receipt', position: 1,
+    content: { sha256: sha(receipt) } });
+
+  const inspection = [
+    [[{ id: navClaim, application: app, basis: 'observed', source: 'app_explorer',
+      standing: 'candidate', missing: null, history: [] }],
+    [actionId, offerId, leadId, beforeState, afterState].map((out) => ({ out, values: ['existence'] })),
+    [beforeId, interactionId, afterId].map((out) => ({ out })),
+    [{ id: 'coverage_case:review', evidence_refs: [beforeId, interactionId, afterId] }],
+    [{ id: context, application: app }], [{ id: scope, application: app }]],
+    [[
+      { id: beforeId, application: app, context, source: 'app_explorer',
+        source_id: `${jobId}/before`, address_shown: beforeUrl, observed_at: beforeAt },
+      { id: afterId, application: app, context, source: 'app_explorer',
+        source_id: `${jobId}/after`, address_shown: afterUrl, observed_at: afterAt },
+    ], [{ id: interactionId, application: app, context, source: 'app_explorer',
+      source_id: `${jobId}/click-offers`, kind: 'ui', origin: 'normal',
+      before: beforeId, after: afterId, observed_at: performedAt }], captures],
+    [artifacts],
+    [[{ in: beforeState, out: afterState, cause: actionId }],
+      [{ in: beforeState, out: actionId }], [{ id: actionId, application: app, name: 'Open offers' }],
+      [{ in: beforeId, out: beforeState }, { in: afterId, out: afterState },
+        { in: interactionId, out: actionId }],
+      [{ id: beforeState, name: 'Contracts view' }, { id: afterState, name: 'Offers view' }]],
+  ];
+  const base = { url: 'http://127.0.0.1:8000', namespace: 'quest', database: 'fixture',
+    username: 'root', password: 'fixture', applicationId: 'fixture', contextId: 'review',
+    scopeId: 'review', allowedOrigin: 'https://fixture.example', evidenceRoot };
+  function withReplies(replies) {
+    const queue = [...replies];
+    return { ...base, fetchImpl: async () => {
+      const batch = queue.shift();
+      assert.ok(batch, 'unexpected reviewer query');
+      return { ok: true, json: async () => batch.map((result) => ({ status: 'OK', result })) };
+    } };
+  }
+  return { inspection, withReplies, receiptPath, navClaim, beforeId, afterId, interactionId,
+    cleanup: () => rm(evidenceRoot, { recursive: true, force: true }) };
+}
+
+test('navigation review verifies before/action/after and a matching receipt', async () => {
+  const f = await navigationFixture();
+  try {
+    const review = await inspectObservedClaim(f.withReplies(f.inspection), f.navClaim);
+    assert.equal(review.kind, 'navigation');
+    assert.equal(review.action.action, 'click');
+    assert.equal(review.action.beforeUrl, 'https://fixture.example/home?tab=contracts');
+    assert.equal(review.action.afterUrl, 'https://fixture.example/home?tab=offers');
+    assert.deepEqual(review.evidenceIds,
+      [f.interactionId, f.beforeId, f.afterId].sort());
+  } finally { await f.cleanup(); }
+});
+
+test('navigation review refuses receipt tamper and unbracketed action', async () => {
+  const f = await navigationFixture();
+  try {
+    await writeFile(f.receiptPath, 'changed receipt bytes');
+    await assert.rejects(() => inspectObservedClaim(f.withReplies(f.inspection), f.navClaim),
+      /SHA-256 mismatch/);
+    const unbracketed = f.inspection.map((part) => structuredClone(part));
+    unbracketed[1][1][0].observed_at = '2026-12-29T12:00:03.000Z';
+    await assert.rejects(() => inspectObservedClaim(f.withReplies(unbracketed), f.navClaim),
+      /does not bracket/);
+  } finally { await f.cleanup(); }
+});
