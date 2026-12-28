@@ -124,7 +124,7 @@ export async function recordMapUiTransition(rawConfig, args) {
     'SELECT id FROM captured_in WHERE in = ' + after,
     'SELECT id, name FROM action WHERE application = ' + application + ' AND slug = ' + q(args.actionSlug),
     'SELECT id, source_id, context, before, after FROM ' + interaction,
-    'SELECT id, reference FROM ' + artifact,
+    'SELECT id, reference, sha256 FROM ' + artifact,
     'SELECT id, content FROM captured_in:map_interaction_' + short,
   ].join(';\n') + ';');
   if (!first(appRows)) throw new Error('Application does not exist');
@@ -159,6 +159,9 @@ export async function recordMapUiTransition(rawConfig, args) {
     throw new Error('Interaction ID already describes different observations');
   }
   if (first(artifactRows) && first(artifactRows).reference !== file) throw new Error('Receipt artifact ID collision');
+  if (first(artifactRows)?.sha256 && first(artifactRows).sha256 !== args.interactionReceiptSha256) {
+    throw new Error('Existing receipt artifact digest differs from verified bytes');
+  }
   if (first(receiptCaptureRows) && first(receiptCaptureRows).content?.sha256 !== args.interactionReceiptSha256) {
     throw new Error('Interaction ID already has a different receipt hash');
   }
@@ -178,7 +181,12 @@ export async function recordMapUiTransition(rawConfig, args) {
     'BEGIN;',
     'UPDATE ONLY ' + application + ' SET turn += 1 RETURN NONE;',
     'INSERT IGNORE INTO artifact { id: ' + artifact + ', application: ' + application +
-      ', source: ' + q(config.source) + ', artifact_type: "interface recording", reference: ' + q(file) + ', availability: "available" };',
+      ', source: ' + q(config.source) + ', artifact_type: "interface recording", reference: ' + q(file) +
+      ', sha256: ' + q(args.interactionReceiptSha256) + ', availability: "available" };',
+    // Legacy receipt artifacts may predate the digest field. Their bytes were
+    // verified above; a present but different digest was rejected before this batch.
+    'UPDATE ONLY ' + artifact + ' SET sha256 = ' + q(args.interactionReceiptSha256) +
+      ' WHERE sha256 = NONE RETURN NONE;',
     'INSERT IGNORE INTO action { id: ' + action + ', application: ' + application +
       ', slug: ' + q(args.actionSlug) + ', name: ' + q(args.actionName) + ' };',
     'INSERT IGNORE INTO interaction_occurrence { id: ' + interaction + ', context: ' + context +
