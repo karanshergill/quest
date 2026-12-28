@@ -47,6 +47,14 @@ test('inventory counts only claims supporting evidence linked to its scoped case
     if (statements.length === 4) return sqlReply([[
       { id: 'claim:entry', standing: 'candidate' },
     ]]);
+    if (statements.length === 5) return sqlReply([
+      [{ id: 'ui_observation:entry', source_id: 'job/entry',
+        address_shown: 'https://fixture.example/home?tab=contracts&secret=ignored' },
+      { id: 'ui_observation:extra', source_id: 'job/extra',
+        address_shown: 'https://fixture.example/explore/123?search=private' }],
+      [{ id: 'interaction_occurrence:extra', source_id: 'job/open-extra',
+        before: 'ui_observation:entry', after: 'ui_observation:extra' }],
+    ]);
     throw new Error('Unexpected inventory query');
   } });
   assert.equal(inventory.bootstrapNeeded, false);
@@ -57,5 +65,49 @@ test('inventory counts only claims supporting evidence linked to its scoped case
   assert.equal(inventory.claimStanding.candidate, 1);
   assert.equal(inventory.claimStanding.active, 0);
   assert.equal(inventory.claimStanding.linkedEvidenceCount, 1);
+  assert.equal(inventory.frontier.observationsTotal, 2);
+  assert.equal(inventory.frontier.linkedObservations, 1);
+  assert.equal(inventory.frontier.unlinkedObservations.count, 1);
+  assert.equal(inventory.frontier.unlinkedInteractions.count, 1);
+  assert.match(inventory.frontier.states[0].key, /^\/explore\/:path_[a-f0-9]{10}$/);
+  assert.equal(inventory.frontier.states[0].entryRoute, '/explore');
+  assert.equal(inventory.frontier.states[1].key, '/home?tab=contracts');
+  assert.deepEqual(inventory.frontier.states[1].caseSourceIds, ['entry.route']);
+  assert.equal(inventory.frontier.unlinkedInteractions.sample[0].afterKey,
+    inventory.frontier.states[0].key);
   assert.match(statements[2], /supported_by WHERE out IN \[ui_observation:entry\]/);
+});
+
+test('frontier includes only the declared origin and strips arbitrary URL values', async () => {
+  let calls = 0;
+  const inventory = await readScopeInventory({ ...base, allowedOrigin: 'https://fixture.example',
+    fetchImpl: async () => {
+      calls++;
+      if (calls === 1) return sqlReply([
+        [{ id: 'application:fixture' }],
+        [{ id: 'mapping_scope:fixture', application: 'application:fixture' }],
+        [{ id: 'observation_context:fixture', application: 'application:fixture' }],
+      ]);
+      if (calls === 2) return sqlReply([[], { db_ready: false, total: 0 },
+        { number: 0, gaps: [] }, { number: 0, rules_checked: 1 }]);
+      if (calls === 3) return sqlReply([
+        [{ id: 'ui_observation:one', source_id: 'job/one',
+          address_shown: 'https://fixture.example/profile/jane-doe?tab=availability&email=a@example.com' },
+        { id: 'ui_observation:two', source_id: 'job/two',
+          address_shown: 'https://else.example/home?tab=contracts' }],
+        [{ id: 'interaction_occurrence:one', source_id: 'job/one-click',
+          before: 'ui_observation:one', after: 'ui_observation:one' },
+        { id: 'interaction_occurrence:two', source_id: 'job/two-click',
+          before: 'ui_observation:two', after: 'ui_observation:two' }],
+      ]);
+      throw new Error('Unexpected query');
+    } });
+  assert.equal(inventory.bootstrapNeeded, true);
+  assert.equal(inventory.frontier.observationsTotal, 1);
+  assert.equal(inventory.frontier.interactionsTotal, 1);
+  assert.match(inventory.frontier.states[0].key,
+    /^\/profile\/:path_[a-f0-9]{10}\?tab=availability$/);
+  assert.equal(JSON.stringify(inventory.frontier).includes('jane-doe'), false);
+  assert.equal(JSON.stringify(inventory.frontier).includes('email='), false);
+  assert.equal(JSON.stringify(inventory.frontier).includes('else.example'), false);
 });
