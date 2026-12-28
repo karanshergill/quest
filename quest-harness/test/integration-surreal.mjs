@@ -10,6 +10,7 @@ import { readMapContext, recordMapPresence } from '../mapper-db.mjs';
 import { recordMapUiTransition } from '../mapper-transition.mjs';
 import { recordMapCaseProgress } from '../mapper-case.mjs';
 import { bootstrapDomainScope, registerDiscoveredCase, resolveDomainScope } from '../mapper-bootstrap.mjs';
+import { importCaidoMetadata } from '../caido-network.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const password = 'quest-fixture-only';
@@ -309,6 +310,44 @@ try {
   ].join(';\n') + ';');
   assert.equal(seededScopeCases.length, 1);
   assert.equal(autonomousScopeCases.length, 1);
+  // Caido traffic is stored as redacted, unclassified transport evidence.
+  // It must not inherit the mapper browser's signed-in observation context.
+  const caidoPair = { request: {
+    id: '42', host: 'fresh.example.test', port: 443, isTls: true,
+    method: 'GET', path: '/api/items/123', query: 'token=hidden',
+    createdAt: new Date(Date.now() - 1000).toISOString(),
+    raw: 'Authorization: Bearer hidden',
+  }, response: { id: '43', statusCode: 200, raw: 'private response' } };
+  const caidoClient = { request: { list: () => ({
+    filter() { return this; }, includeRaw() { return this; },
+    descending() { return this; },
+    async first() { return { edges: [{ node: caidoPair }], pageInfo: { hasNextPage: false } }; },
+  }) } };
+  const caidoOptions = {
+    client: caidoClient, domain: 'fresh.example.test',
+    projectKey: 'fixture-project', instanceKey: 'fixture-instance',
+    surreal: { url: base, namespace, database, username: 'root', password },
+    evidenceRoot: temp, apply: true,
+  };
+  const imported = await importCaidoMetadata(caidoOptions);
+  const importedAgain = await importCaidoMetadata(caidoOptions);
+  assert.equal(imported.verifiedRows, 1);
+  assert.equal(importedAgain.verifiedRows, 1);
+  const [proxyRows, proxyArtifacts, proxyScope] = await query(base, [
+    "SELECT id, context, kind, origin, endpoint, status FROM interaction_occurrence WHERE source = 'caido'",
+    "SELECT id, sha256, reference FROM artifact WHERE source = 'caido'",
+    "SELECT sources FROM mapping_scope:" + fresh.scopeId,
+  ].join(';\\n') + ';');
+  assert.equal(proxyRows.length, 1);
+  assert.equal(proxyRows[0].kind, 'network');
+  assert.equal(proxyRows[0].origin, 'unknown');
+  assert.equal(proxyRows[0].endpoint, undefined);
+  assert.notEqual(String(proxyRows[0].context), 'observation_context:' + fresh.contextId);
+  assert.equal(proxyArtifacts.length, 1);
+  assert.match(proxyArtifacts[0].sha256, /^[a-f0-9]{64}$/);
+  assert.equal((await readFile(proxyArtifacts[0].reference, 'utf8')).includes('hidden'), false);
+  assert.equal(proxyScope[0].sources.includes('caido'), true);
+
   console.log(JSON.stringify({ status: 'passed', observation: first.observation,
     claim: first.claim, standing: first.standing, transition: transition.leadsTo,
     checkMap: caseProgress.checkMap, openGaps: transition.openGaps, caseStatus: caseProgress.status }));
