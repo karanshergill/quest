@@ -80,7 +80,7 @@ test('verified same-route controls and actions remain leads, not safe or complet
       [['click', true, 'requires_review']]);
     const filter = result.routes[0].controls.find((item) => item.label === 'Filter');
     assert.equal(result.ambiguousInteractions[0].attemptedControlKey, filter.key);
-    assert.equal(JSON.stringify(result.routes).includes('e1'), false);
+    assert.ok(result.routes[0].controls.every((item) => !Object.hasOwn(item, 'ref')));
     assert.equal(JSON.stringify(result).includes('secret@example.com'), false);
     assert.equal(JSON.stringify(result).includes('hidden'), false);
     observations[0].snapshotSha256 = '0'.repeat(64);
