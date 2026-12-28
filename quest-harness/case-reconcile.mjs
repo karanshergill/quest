@@ -186,19 +186,34 @@ export async function reconcilePresenceCase(raw, args, options = {}) {
 
 export function createPresenceCaseReviewExtension(config) {
   const validated = configFor(config);
+  const delegatedCaseSourceId = config.delegatedCaseSourceId ?? null;
+  if (delegatedCaseSourceId && !SOURCE.test(delegatedCaseSourceId)) {
+    throw new Error('Invalid delegated case source ID');
+  }
+  const onlyDelegated = (sourceId) => {
+    if (delegatedCaseSourceId && sourceId !== delegatedCaseSourceId) {
+      throw new Error('Case is outside the independent review delegation');
+    }
+  };
   return defineExtension({ name: 'quest-presence-case-review', tools: [
     defineTool({ name: 'inspect_presence_case', replay: 'safe',
       description: 'Inspect one exact single-observation case, accepted presence claim, capture hashes, and reconciliation blockers. Read-only.',
       parameters: obj({ caseSourceId: str() }),
-      execute: async ({ caseSourceId }) => ({ output: [{ type: 'text',
-        text: JSON.stringify(await inspectPresenceCase(validated, caseSourceId)) }] }),
+      execute: async ({ caseSourceId }) => {
+        onlyDelegated(caseSourceId);
+        return { output: [{ type: 'text',
+          text: JSON.stringify(await inspectPresenceCase(validated, caseSourceId)) }] };
+      },
     }),
     defineTool({ name: 'reconcile_presence_case', replay: 'safe',
       description: 'After independent semantic review, reconcile only the exact visible state presence case with a narrow scope statement and verified quote. No workflow or whole-route coverage.',
       parameters: obj({ caseSourceId: str(), caseId: str(), claimId: str(),
         evidenceId: str(), stateId: str(), visibleQuote: str(), scopeStatement: str() }),
-      execute: async (args) => ({ output: [{ type: 'text',
-        text: JSON.stringify(await reconcilePresenceCase(validated, args)) }] }),
+      execute: async (args) => {
+        onlyDelegated(args.caseSourceId);
+        return { output: [{ type: 'text',
+          text: JSON.stringify(await reconcilePresenceCase(validated, args)) }] };
+      },
     }),
   ] });
 }
