@@ -101,3 +101,26 @@ as mapped or indefinitely recapturing them.
 The older bounded job API remains available through a JSON file with `job.id`,
 `job.target`, `job.scope`, and `job.caseIds`. That mode delegates one specified
 slice. The domain-only goal above is the autonomous application-wide path.
+
+For a browser-free review, export the current autonomous scope on the remote
+machine:
+
+```sh
+node export-handoff.mjs --domain work.mercor.com --out /private/path/handoff.json
+```
+
+The private JSON contains case and evidence IDs, safe route and tab keys,
+evidence-reached definitions and relations, claim standings, gap counts, and a
+SHA-256 verification result for each referenced artifact. It omits screenshot
+and snapshot bytes and does not assert completeness. The export flags legacy
+artifacts without stored digests and leaves `independentReview` as not
+performed. A fresh reviewer should compare the exported map with an
+independent coverage inventory and inspect the verified captures before
+accepting any candidate claim.
+
+`mapper-review.mjs` exposes a separate constrained reviewer extension for
+observed presence and UI navigation claims. It is not automatically invoked
+by the mapping coordinator. The tool verifies scoped evidence and requires
+concrete visible anchors, but semantic acceptance still requires independent
+reviewer judgment. Other roles, server effects, and durable outcomes remain
+unknown without their own evidence.
