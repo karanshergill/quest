@@ -4,9 +4,12 @@ import { readScopedControlFrontier } from './control-frontier-cli.mjs';
 const HEX = /^[a-f0-9]{64}$/;
 const KEY = /^[a-f0-9]{20}$/;
 const PAGE_SIZE = 12;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const validCutoff = (value) => typeof value === 'string' && ISO.test(value) &&
+  Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 
 function parseToken(token, domain, routeKey) {
-  if (token === 'start') return { afterKey: '', fingerprint: null };
+  if (token === 'start') return { afterKey: '', fingerprint: null, snapshotCutoff: null };
   if (typeof token !== 'string' || token.length > 900 ||
       !/^[A-Za-z0-9_-]+$/.test(token)) throw new Error('Invalid control page token');
   let value;
@@ -16,14 +19,16 @@ function parseToken(token, domain, routeKey) {
   if (value?.v !== 1 || value.domain !== domain || value.routeKey !== routeKey ||
       !HEX.test(value.fingerprint ?? '') ||
       !/^mapping_scope:[A-Za-z0-9_]+$/.test(value.scopeId ?? '') ||
+      !validCutoff(value.snapshotCutoff) ||
       (value.afterKey !== '' && !KEY.test(value.afterKey ?? ''))) {
     throw new Error('Control page token belongs to another route or scope');
   }
   return value;
 }
 
-function token(domain, routeKey, afterKey, fingerprint, scopeId) {
-  return Buffer.from(JSON.stringify({ v: 1, domain, routeKey, afterKey, fingerprint, scopeId }))
+function token(domain, routeKey, afterKey, fingerprint, scopeId, snapshotCutoff) {
+  return Buffer.from(JSON.stringify({ v: 1, domain, routeKey, afterKey,
+    fingerprint, scopeId, snapshotCutoff }))
     .toString('base64url');
 }
 
@@ -39,8 +44,9 @@ export async function readVerifiedControlPage({
     throw new Error('Operator, exact domain, and observed route key are required');
   }
   const cursor = parseToken(pageToken, domain, routeKey);
+  const snapshotCutoff = cursor.snapshotCutoff ?? new Date().toISOString();
   const frontier = await readFrontier(operator, domain, {
-    maxControls: PAGE_SIZE, controlAfterKey: cursor.afterKey,
+    maxControls: PAGE_SIZE, controlAfterKey: cursor.afterKey, snapshotCutoff,
   });
   const route = frontier.routes.find((item) => item.key === routeKey);
   if (!route) throw new Error('Route is absent from verified control captures');
@@ -49,19 +55,21 @@ export async function readVerifiedControlPage({
     throw new Error('Scoped control fingerprint is missing');
   }
   if (cursor.fingerprint && (cursor.fingerprint !== route.controlsFingerprint ||
-      cursor.scopeId !== frontier.scopeId)) {
+      cursor.scopeId !== frontier.scopeId ||
+      frontier.snapshotCutoff && cursor.snapshotCutoff !== frontier.snapshotCutoff)) {
     return { status: 'frontier_changed', domain, routeKey, restartCursor: 'start',
       controls: [], note: 'Verified capture set changed; restart this route page.' };
   }
   if (!route.cursorValid) throw new Error('Control cursor key was not in this verified route');
   const current = token(domain, routeKey, cursor.afterKey,
-    route.controlsFingerprint, frontier.scopeId);
+    route.controlsFingerprint, frontier.scopeId, snapshotCutoff);
   const nextCursor = route.moreControlsAfter && route.controls.length
     ? token(domain, routeKey, route.controls.at(-1).key,
-      route.controlsFingerprint, frontier.scopeId)
+      route.controlsFingerprint, frontier.scopeId, snapshotCutoff)
     : null;
   return {
     status: 'verified_leads', domain, routeKey, scopeId: frontier.scopeId,
+    snapshotCutoff,
     pageToken: current, nextCursor,
     controlCount: route.controlCount, returned: route.controls.length,
     controls: route.controls.map((item) => ({
@@ -83,6 +91,7 @@ export async function readVerifiedControlPage({
       parsedControlsTruncated: route.parsedControlsTruncated,
       scanTruncated: Boolean(frontier.scanTruncated),
       sourceTruncated: Boolean(frontier.sourceTruncated),
+      newerEvidenceDeferred: Boolean(frontier.newerEvidenceDeferred),
       omittedAtLeast: frontier.omittedAtLeast ?? { observations: 0, interactions: 0 },
     },
     note: 'Visible controls are leads. Receipt-linked actions are separate evidence; neither proves a safe or completed effect.',
