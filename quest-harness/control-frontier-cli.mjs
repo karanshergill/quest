@@ -87,7 +87,7 @@ export async function readScopedControlFrontier(operator, domain, { maxControls 
   const deferred = snapshotCutoff ? await sql(config, [
     `SELECT id FROM ui_observation WHERE context = ${context} AND observed_at > d'${snapshotCutoff}' LIMIT 1`,
     `SELECT id FROM interaction_occurrence WHERE context = ${context} AND observed_at > d'${snapshotCutoff}' LIMIT 1`,
-  ].join(';\\n') + ';') : [[], []];
+  ].join(';\n') + ';') : [[], []];
   const newerEvidenceDeferred = deferred.some((rows) => Array.isArray(rows) && rows.length > 0);
   const bounded = boundRecentEvidence(observationRows, interactionRows);
   const { observations, interactions, sourceTruncated } = bounded;
