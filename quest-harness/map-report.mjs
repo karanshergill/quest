@@ -15,6 +15,7 @@ const MAX_INPUT = 20_000_000;
 
 const rows = (value, cap = 6000) => Array.isArray(value) ? value.slice(0, cap) : [];
 const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+const knownCount = (value) => Number.isSafeInteger(value) && value >= 0 ? String(value) : 'unknown';
 const record = (value) => RECORD.test(value ?? '') ? value : '[invalid record]';
 const source = (value) => SOURCE.test(value ?? '') ? value : '[redacted]';
 const route = (value) => ROUTE.test(value ?? '') ? value : '[invalid route]';
@@ -55,6 +56,9 @@ export function renderMapReport(raw) {
   const claims = rows(data.claims, 3000);
   const control = inventory.frontier?.controls ?? {};
   const controlRoutes = rows(control.routes, 50);
+  const controlWindow = control.sourceWindow ?? {};
+  const omittedRoutes = rows(control.unrepresentedObservedStates?.sample, 20);
+  const omittedReceipts = rows(control.outOfWindowInteractions?.sample, 20);
   const byObservation = new Map(observations.map((item) => [item.id, route(item.routeKey)]));
   const byInteraction = new Map(interactions.map((item) => [item.id, item]));
   const evidenceRoute = (ref) => {
@@ -122,7 +126,28 @@ export function renderMapReport(raw) {
       [...pairs.values()].sort((a, b) => a.before.localeCompare(b.before) || a.after.localeCompare(b.after))
         .map((item) => [item.before, item.after, String(item.count), list(item.evidence, 3)])),
     '## Visible control leads', '',
-    `Verified observations in bounded control scan: ${count(control.observationsVerified)} of ${count(control.observationsScanned)}. Same-route ambiguous interactions: ${count(control.ambiguousInteractionCount)}. Unparsed captures: ${count(control.unparsedCaptureCount)}. Verification failures: ${count(control.failures?.count)}. Frontier truncated: ${mark(control.truncated || control.moreRoutes || control.moreControls)}.`, '',
+    `Verified observations in bounded control scan: ${knownCount(control.observationsVerified)} of ${knownCount(control.observationsScanned)}. Same-route ambiguous interactions: ${knownCount(control.ambiguousInteractionCount)}. Unparsed captures: ${knownCount(control.unparsedCaptureCount)}. Verification failures: ${knownCount(control.failures?.count)}. Frontier truncated: ${mark(control.truncated || control.moreRoutes || control.moreControls)}.`, '',
+    ...table(['Control-window field', 'Value'], [
+      ['Source window truncated', control.sourceTruncated == null ? 'unknown' : mark(control.sourceTruncated)],
+      ['Observation scan limit', knownCount(controlWindow.observationLimit)],
+      ['Observations omitted at least', knownCount(controlWindow.observationsOmittedAtLeast)],
+      ['Interaction scan limit', knownCount(controlWindow.interactionLimit)],
+      ['Interactions omitted at least', knownCount(controlWindow.interactionsOmittedAtLeast)],
+      ['Observed route states', knownCount(control.observedStateCount)],
+      ['Routes with verified controls', knownCount(control.routeCount)],
+      ['Observed states absent from verified control leads',
+        knownCount(control.unrepresentedObservedStates?.count)],
+      ['Receipts with endpoints outside the verified window',
+        knownCount(control.outOfWindowInteractionCount)],
+      ['Newer evidence deferred', control.newerEvidenceDeferred == null ?
+        'not applicable to live inventory' : mark(control.newerEvidenceDeferred)],
+    ]),
+    'Omitted receipts are coverage gaps, separate from failed artifact verification. Routes absent from verified control leads may have visible controls in older or unparsed captures.', '',
+    ...table(['Observed route absent from verified leads'],
+      omittedRoutes.map((key) => [route(key)])),
+    ...table(['Out-of-window receipt', 'Missing endpoint evidence IDs'],
+      omittedReceipts.map((item) => [record(item.evidenceId),
+        list(rows(item.endpointEvidenceIds, 4).map(record), 4)])),
     'Control labels are omitted; keys, roles, risk hints and evidence IDs point to private captures. A risk hint does not authorize or prove an action.', '',
     ...table(['Route', 'Visible controls', 'Shown leads', 'Risk hints in shown leads', 'Sample truncated'],
       controlRoutes.map((item) => {
