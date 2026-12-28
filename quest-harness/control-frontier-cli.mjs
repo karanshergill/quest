@@ -82,7 +82,7 @@ export async function readScopedControlFrontier(operator, domain, { maxControls 
   const frozen = snapshotCutoff ? ` AND observed_at <= d'${snapshotCutoff}'` : '';
   const [observationRows, interactionRows] = await sql(config, [
     `SELECT id, source_id, address_shown FROM ui_observation WHERE context = ${context}${frozen} ORDER BY observed_at DESC LIMIT 201`,
-    `SELECT id, source_id, before, after FROM interaction_occurrence WHERE context = ${context} ORDER BY observed_at DESC LIMIT 201`,
+    `SELECT id, source_id, before, after FROM interaction_occurrence WHERE context = ${context}${frozen} ORDER BY observed_at DESC LIMIT 201`,
   ].join(';\n') + ';');
   const deferred = snapshotCutoff ? await sql(config, [
     `SELECT id FROM ui_observation WHERE context = ${context} AND observed_at > d'${snapshotCutoff}' LIMIT 1`,
