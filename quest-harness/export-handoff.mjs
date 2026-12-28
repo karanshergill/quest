@@ -168,6 +168,25 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     })).sort((a, b) => a.id.localeCompare(b.id));
   const artifacts = await artifactManifest(checkedRows(rows.artifacts, 'artifacts', MAX.artifacts),
     captures, evidenceRoot);
+  const captureByEvidence = new Map();
+  for (const item of captures) {
+    if (!captureByEvidence.has(item.in)) captureByEvidence.set(item.in, []);
+    captureByEvidence.get(item.in).push(item);
+  }
+  const knownEvidence = new Set([...observationIds, ...interactionIds]);
+  const knownArtifacts = new Set(artifacts.map((item) => item.id));
+  const evidenceReferences = {
+    missingCaseEvidence: sortedIds(cases.flatMap((item) => item.evidenceRefs)
+      .filter((value) => !knownEvidence.has(value))),
+    incompleteObservationCaptures: observations.filter((item) => {
+      const positions = (captureByEvidence.get(item.id) ?? []).map((capture) => capture.position);
+      return !positions.includes('screenshot') || !positions.includes('accessibility snapshot');
+    }).map((item) => item.id),
+    missingInteractionReceipts: interactions.filter((item) =>
+      !(captureByEvidence.get(item.id) ?? []).length).map((item) => item.id),
+    missingArtifactRecords: sortedIds(captures.map((item) => item.out)
+      .filter((value) => !knownArtifacts.has(value))),
+  };
   const supporting = checkedRows(rows.supports, 'support links', MAX.supports)
     .map((item) => ({ claim: id(item.in), evidence: id(item.out) }))
     .filter((item) => observationIds.has(item.evidence) || interactionIds.has(item.evidence))
@@ -189,6 +208,9 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     source: scrub(item.source, 60), evidenceRefs: sortedIds(supportByClaim.get(id(item.id)) ?? []),
     covers: (coversByClaim.get(id(item.id)) ?? []).sort((a, b) => a.record.localeCompare(b.record)),
   })).sort((a, b) => a.id.localeCompare(b.id));
+  const knownClaims = new Set(claims.map((item) => item.id));
+  evidenceReferences.missingClaimRecords = sortedIds(supporting.map((item) => item.claim)
+    .filter((value) => !knownClaims.has(value)));
   // An application may also contain older or manually seeded definitions.
   // Include only nodes reached by this scope's cases or evidence-backed claims.
   const relevant = new Set([...cases.flatMap((item) => item.mapRecords),
@@ -239,6 +261,9 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
       artifactStatus: Object.fromEntries(['verified', 'missing_digest', 'missing_file',
         'hash_mismatch', 'conflicting_digest', 'outside_root_or_unsafe_path']
         .map((status) => [status, artifacts.filter((item) => item.status === status).length])),
+      evidenceReferencesComplete: Object.values(evidenceReferences)
+        .every((items) => items.length === 0),
+      evidenceReferences,
       independentReview: 'not performed',
     },
   };
