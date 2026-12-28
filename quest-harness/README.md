@@ -19,9 +19,17 @@ Pi Durable keeps the root run, task-owned children, and each child's job binding
 in SQLite. Replaying a pending delegate uses its original child and request ID.
 After a goal finishes, invoking the same domains creates a new internal run ID
 for maintenance. The root can read case statuses, claim standing for claims
-linked to case evidence, mapping gaps, and `check_map`. A zero `check_map` result
-means integrity passed; it does not mean the map is complete. Candidate claims
-and `observed_unmapped` cases remain open for review.
+linked to case evidence, mapping gaps, and `check_map`. It also sees a bounded
+evidence frontier: distinct observed route and tab states, their case links,
+and counts and samples of observations and interactions not linked to cases.
+Pi chooses focus states from that frontier for the next mapper child. The child
+revisits the page and captures its own evidence before registering a distinct
+state or action case; it cannot claim another job's capture as its own.
+Deeper URL segments are opaque in the coordinator's frontier; a mapper
+rediscovers their actual destination from visible links under a safe parent
+route. A zero `check_map` result means integrity passed; it does not mean the
+map is complete.
+Candidate claims and `observed_unmapped` cases remain open for review.
 
 ## Run on the remote machine
 
@@ -82,9 +90,13 @@ itself; remaining unvisited cases enter a later mapping queue.
 No capture alone proves a completed workflow, durable outcome, or at-rest state.
 
 The root report should give the case denominator and statuses, evidence and
-claim standing, open gaps, unexplored branches, and account or data-state
-limits. Its inventory claim counts include claims supporting evidence linked
-to cases, so unlinked discovery candidates are not counted as reviewed.
+claim standing, distinct observed state coverage, unlinked evidence, open gaps,
+unexplored branches, and account or data-state limits. Its inventory claim
+counts include claims supporting evidence linked to cases, so unlinked
+discovery candidates are not counted as reviewed. Historical unlinked captures
+may be duplicates of a state or action later linked by another job; the
+coordinator must explain those residuals rather than silently treating them
+as mapped or indefinitely recapturing them.
 
 The older bounded job API remains available through a JSON file with `job.id`,
 `job.target`, `job.scope`, and `job.caseIds`. That mode delegates one specified
