@@ -94,7 +94,17 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
           riskHint: 'unknown_effect', evidenceIds: ['ui_observation:map_first'] }] }],
       ambiguousInteractions: [], failures: { count: 0, sample: [] },
       observationsScanned: 1, observationsVerified: 1,
-      unparsedCaptureCount: 0, parsingIncomplete: false, truncated: false };
+      sourceTruncated: true, sourceWindow: { observationLimit: 160,
+        observationsOmittedAtLeast: 18, interactionLimit: 160,
+        interactionsOmittedAtLeast: 0 }, snapshotCutoff: null,
+      newerEvidenceDeferred: null, observedStateCount: 2,
+      unrepresentedObservedStates: { count: 1,
+        sample: ['/learn/:path_' + sha('/learn/sensitive-person').slice(0, 10)], more: false },
+      outOfWindowInteractionCount: 1, outOfWindowInteractions: { count: 1,
+        sample: [{ evidenceId: 'interaction_occurrence:map_action',
+          endpointEvidenceIds: ['ui_observation:map_second'],
+          reason: 'endpoint_outside_verified_window' }] },
+      unparsedCaptureCount: 0, parsingIncomplete: false, truncated: true };
     rows.reviewDecisions = [{ id: 'quest_review_decision:review_fixture',
       application: 'application:fixture', scope: 'mapping_scope:disc_fixture',
       context: 'observation_context:disc_fixture', subject: 'claim:map_presence',
@@ -115,6 +125,19 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
       'Verified visible location for [email]');
     assert.equal(reviewed.inventory.frontier.controls.routes[0].controls[0].label,
       'Edit [email]');
+    assert.equal(reviewed.inventory.frontier.controls.sourceTruncated, true);
+    assert.deepEqual(reviewed.inventory.frontier.controls.sourceWindow, {
+      observationLimit: 160, observationsOmittedAtLeast: 18,
+      interactionLimit: 160, interactionsOmittedAtLeast: 0 });
+    assert.equal(reviewed.inventory.frontier.controls.observedStateCount, 2);
+    assert.equal(reviewed.inventory.frontier.controls.unrepresentedObservedStates.count, 1);
+    assert.equal(reviewed.inventory.frontier.controls.outOfWindowInteractionCount, 1);
+    assert.deepEqual(reviewed.inventory.frontier.controls.outOfWindowInteractions.sample[0], {
+      evidenceId: 'interaction_occurrence:map_action',
+      endpointEvidenceIds: ['ui_observation:map_second'],
+      reason: 'endpoint_outside_verified_window',
+    });
+    assert.equal(reviewed.inventory.frontier.controls.failures.count, 0);
     assert.equal(JSON.stringify(reviewed).includes('secret@example.com'), false);
     // A narrow case contract is exported, with a separate stale-evidence audit.
     delete rows.reviewDecisions;
