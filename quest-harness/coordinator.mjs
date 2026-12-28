@@ -25,6 +25,7 @@ import { createGoalInventoryExtension, readScopeInventory } from "./scope-invent
 import { createDynamicMapperExtension, MapperJobDoc } from "./mapper-dynamic.mjs";
 import { createBootstrapExtension, resolveDomainScope } from "./mapper-bootstrap.mjs";
 import { createClaimReviewerExtension } from "./mapper-review.mjs";
+import { createCaidoEvidenceExtension } from "./caido-phase.mjs";
 
 export const COORDINATOR_INSTRUCTIONS = `You are the Quest mapping coordinator.
 Delegate bounded mapping work with delegate_mapping. The mapper owns browsing, captures,
@@ -90,6 +91,19 @@ exact case-linked evidence and never promotes a claim. Report the decision ID. D
 account identity, permissions, persistence, hidden effects, or business outcomes.
 You have no browser or mapper authoring tools. Report the claim ID, decision and
 evidence IDs without credentials or personal values.`;
+
+export const PROXY_INSTRUCTIONS = `You are a Quest proxy evidence collector. Receive one exact domain and call
+collect_proxy_evidence once. Report the aggregate status, scanned/eligible/verified
+counts, skipped/truncated reasons and any availability blocker. Caido history is
+not attributed to the signed-in browser, and transport metadata does not prove
+UI behavior, permission, persistence, or business outcome. Do not browse,
+replay, send requests, or claim application completeness.`;
+
+export const CaidoJobDoc = defineDoc({
+  kind: 'quest.caido-job', version: 1, scope: 'conversation', history: 'latest',
+  fork: 'initial', checkpointWhen: () => false,
+  initial: () => ({ job: null }),
+});
 
 export const ReviewerJobDoc = defineDoc({
   kind: 'quest.reviewer-job', version: 1, scope: 'conversation', history: 'latest',
@@ -391,6 +405,46 @@ export function createGoalReviewerCoordinatorExtension({
   return defineExtension({ name: 'quest-goal-review-coordinator', tools: [review] });
 }
 
+/** The root delegates a single bounded proxy metadata pass per domain. */
+export function createGoalCaidoCoordinatorExtension({
+  goal, inventoryReader, scopeForDomain, caidoExtension, caidoModel,
+  caidoInstructions = PROXY_INSTRUCTIONS, caidoMaxTurns = 4,
+}) {
+  if (!caidoExtension || !caidoModel || typeof inventoryReader !== 'function') {
+    throw new Error('A proxy child, model and scope reader are required');
+  }
+  const delegate = defineTool({
+    name: 'delegate_proxy_collection',
+    description: 'Spawn a separate child for bounded read-only Caido history collection and redacted transport evidence. It has no browser or claim tools.',
+    parameters: obj({ domain: str({ minLength: 1 }) }), replay: 'safe',
+    execute: async (args, api, context) => {
+      if (!goal.domains.includes(args.domain)) throw new Error('Domain is outside the declared goal');
+      const inventory = await inventoryReader(args.domain);
+      if (inventory.bootstrapNeeded || !inventory.total) throw new Error('Bootstrap the exact domain scope before proxy collection');
+      const key = 'proxy:' + args.domain;
+      const jobId = goal.id + '.proxy_' + createHash('sha256').update(key).digest('hex').slice(0, 20);
+      const scope = await scopeForDomain(args.domain);
+      const job = { jobId, domain: args.domain, target: `https://${args.domain}/`,
+        scope, caseIds: [] };
+      await api.commit(async (tx) => {
+        const state = await tx.doc(GoalDispatchDoc, api.conversationId);
+        if (state.runId !== goal.id) { state.runId = goal.id; state.slices = {}; }
+        const previous = state.slices[key];
+        if (previous && previous.taskId !== api.taskId) {
+          throw new Error('Proxy collection was already delegated for this domain');
+        }
+        state.slices[key] = { taskId: api.taskId, domain: args.domain, jobId };
+      }, context);
+      return dispatchMapper(job, api, context, {
+        mapperExtensions: [caidoExtension], mapperModel: caidoModel,
+        mapperInstructions: caidoInstructions, mapperMaxTurns: caidoMaxTurns,
+        jobDoc: CaidoJobDoc, kind: 'proxy',
+      });
+    },
+  });
+  return defineExtension({ name: 'quest-goal-proxy-coordinator', tools: [delegate] });
+}
+
 export function validateJob(job, browser) {
   if (!job || typeof job.id !== "string" || !job.id.trim()) throw new Error("job.id is required");
   if (!job.target || !job.scope || !Array.isArray(job.caseIds)) {
@@ -477,7 +531,7 @@ ${JSON.stringify(job)}`;
 export async function runMappingGoal(config, {
   models, storage, resolveScope = resolveDomainScope,
   readInventory = readScopeInventory, mapperExtensionsForJob,
-  reviewerExtensionsForJob,
+  reviewerExtensionsForJob, caidoExtensionsForJob,
 } = {}) {
   const context = BACKGROUND_CONTEXT;
   const goalInput = config.goal ?? { domains: config.domains };
@@ -536,10 +590,20 @@ export async function runMappingGoal(config, {
     templateExtensions: await buildReviewer(templateJob), buildExtensions: buildReviewer,
     jobDoc: ReviewerJobDoc, extensionName: 'quest-reviewer-dynamic',
   });
+  const caidoConfigured = Boolean(config.caido?.url && config.caido?.patFile);
+  const buildCaido = async (job) => caidoExtensionsForJob
+    ? caidoExtensionsForJob(job)
+    : [createCaidoEvidenceExtension({ domain: job.domain, caido: config.caido,
+      surreal: config.surreal, evidenceRoot })];
+  const caidoDynamic = caidoConfigured ? createDynamicMapperExtension({
+    templateExtensions: await buildCaido(templateJob), buildExtensions: buildCaido,
+    jobDoc: CaidoJobDoc, extensionName: 'quest-caido-dynamic',
+  }) : null;
   const inspection = createGoalInventoryExtension(scoped.domains, inventoryReader);
   const registry = createRegistry();
   registry.install(dynamic);
   registry.install(reviewerDynamic);
+  if (caidoDynamic) registry.install(caidoDynamic);
   registry.install(inspection);
   const storageFile = config.storageFile
     ?? path.join(homedir(), '.local', 'share', 'quest-harness', 'goal-agent.sqlite');
@@ -575,8 +639,22 @@ export async function runMappingGoal(config, {
     });
     registry.install(coordinator);
     registry.install(reviewerCoordinator);
-    await root.configure({ model: mapperModel, extensions: [inspection, coordinator, reviewerCoordinator],
-      instructions: GOAL_COORDINATOR_INSTRUCTIONS,
+    const proxyCoordinator = caidoDynamic ? createGoalCaidoCoordinatorExtension({
+      goal, inventoryReader, scopeForDomain, caidoExtension: caidoDynamic,
+      caidoModel: mapperModel, caidoMaxTurns: config.caidoMaxTurns ?? 4,
+    }) : null;
+    if (proxyCoordinator) registry.install(proxyCoordinator);
+    const rootExtensions = [inspection, coordinator, reviewerCoordinator,
+      ...(proxyCoordinator ? [proxyCoordinator] : [])];
+    const rootInstructions = GOAL_COORDINATOR_INSTRUCTIONS +
+      (proxyCoordinator ? `\nAn optional local Caido proxy is configured. After the domain scope
+exists, delegate_proxy_collection once per domain. It is an independent,
+bounded metadata phase. If unavailable or empty, report that proxy evidence
+was not obtained. Never treat it as browser identity or accepted behavior.`
+        : `\nCaido proxy metadata is not configured for this run. Report network
+corroboration as unavailable; do not infer endpoint behavior from UI alone.`);
+    await root.configure({ model: mapperModel, extensions: rootExtensions,
+      instructions: rootInstructions,
       maxTurns: config.coordinatorMaxTurns ?? 100 }, context);
     harness.resume();
     const settled = await (await root.submit({ type: 'input',
