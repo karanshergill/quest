@@ -45,7 +45,14 @@ function mockInterceptor({ signedIn = true } = {}) {
       { href: '/explore?search=secret', text: 'Explore' },
       { href: 'https://example.com/', text: 'External' },
     ] };
-    if (verb === 'query') return { success: true, data: { count: 1, elements: [{ ref: 'e7' }] } };
+    if (verb === 'query') {
+      if (args[0] === '[role=tab]') return { success: true, data: {
+        count: 6, returned: 6, truncated: false,
+        elements: ['Contracts', 'Offers', 'Amendments', 'Applications', 'Assessments', 'Saved']
+          .map((text, index) => ({ ref: `e${index + 10}`, tag: 'BUTTON', text })),
+      } };
+      return { success: true, data: { count: 1, elements: [{ ref: 'e7', tag: 'BUTTON', text: 'Next' }] } };
+    }
     if (['act', 'type', 'select', 'keys'].includes(verb)) {
       actionCount++;
       return { success: true, data: { diff: 'Changed' } };
@@ -91,14 +98,34 @@ test('Interceptor captures a signed-in managed tab, scopes links, and makes acti
       { href: `${origin}/profile?tab=location`, accessibleText: 'Settings' },
       { href: `${origin}/explore`, accessibleText: 'Explore' },
     ]);
+    const tabs = await invoke(extension, 'query_scoped_elements', {
+      url: `${origin}/explore`, selector: '[role=tab]',
+    });
+    assert.equal(tabs.count, 6);
+    assert.equal(tabs.returned, 6);
+    assert.deepEqual(tabs.elements.map((item) => [item.ref, item.text]), [
+      ['e10', 'Contracts'], ['e11', 'Offers'], ['e12', 'Amendments'],
+      ['e13', 'Applications'], ['e14', 'Assessments'], ['e15', 'Saved'],
+    ]);
+    await assert.rejects(tool(extension, 'interact_page').execute({
+      interactionId: 'unknown-ref', beforeSourceId: 'before', url: `${origin}/explore`,
+      action: 'click', selector: 'ref:e99', value: '',
+    }), /recent query/);
+    assert.equal(mock.actionCount, 0);
+    const tabClick = await invoke(extension, 'interact_page', {
+      interactionId: 'click-assessments', beforeSourceId: 'before', url: `${origin}/explore`,
+      action: 'click', selector: 'ref:e14', value: '',
+    });
+    assert.match(tabClick.interactionReceiptSha256, /^[a-f0-9]{64}$/);
+    assert.equal(mock.actionCount, 1);
     const action = { interactionId: 'click-next', beforeSourceId: 'before', url: `${origin}/explore`,
       action: 'click', selector: '#next', value: '' };
     const performed = await invoke(extension, 'interact_page', action);
     assert.match(performed.interactionReceiptSha256, /^[a-f0-9]{64}$/);
-    assert.equal(mock.actionCount, 1);
+    assert.equal(mock.actionCount, 2);
     const replay = await invoke(extension, 'interact_page', action);
     assert.equal(replay.reused, true);
-    assert.equal(mock.actionCount, 1);
+    assert.equal(mock.actionCount, 2);
     const after = await invoke(extension, 'observe_page', { sourceId: 'after', url: '' });
     assert.match(after.preview, /Done/);
     assert.ok(Date.parse(after.capturedAt) >= Date.parse(performed.performedAt));
