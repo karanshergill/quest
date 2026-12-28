@@ -100,31 +100,66 @@ async function writeAtomic(file, content) {
 }
 
 /**
- * Use Interceptor's extension in the existing Chromium profile. The mapper owns a
- * named background tab group, so it shares login/extensions without acting on the
- * person's foreground tab. No --any-tab or implicit active-tab fallback is used.
+ * Use Interceptor in an existing Chromium profile. The mapper owns a named
+ * background tab group and never acts on a person's foreground tab. A profile
+ * match does not establish whether the person is signed in.
  */
 export function createInterceptorBrowserExtension(config, { run = defaultRun } = {}) {
   const settings = config.interceptor;
-  if (!settings?.contextId || !settings?.group || !/^[A-Za-z0-9_-]{1,32}$/.test(settings.group)) {
-    throw new Error('interceptor.contextId and a bounded group are required');
-  }
-  if (!settings.authProbe?.url || !settings.authProbe?.pathPrefix || !settings.authProbe?.requiredText) {
-    throw new Error('interceptor.authProbe requires a guarded URL, pathPrefix, and requiredText');
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    throw new Error('interceptor settings are required');
   }
   if (!path.isAbsolute(config.evidenceRoot)) throw new Error('evidenceRoot must be absolute');
   if (!Array.isArray(config.allowedOrigins) || !config.allowedOrigins.length) {
     throw new Error('allowedOrigins must contain exact origins');
   }
   const allowedOrigins = new Set(config.allowedOrigins.map((value) => new URL(value).origin));
+  if (!settings.group && !config.jobId) throw new Error('jobId is required for an automatically named Interceptor group');
+  const group = settings.group ?? `quest_${digest(config.jobId).slice(0, 20)}`;
+  if (!/^[A-Za-z0-9_-]{1,32}$/.test(group)) throw new Error('Interceptor group must be a short safe label');
+  if (settings.contextId !== undefined && (typeof settings.contextId !== 'string' || !settings.contextId.trim())) {
+    throw new Error('interceptor.contextId must be nonempty when provided');
+  }
+  const probe = settings.authProbe;
+  if (probe && (!probe.url || !probe.pathPrefix || !probe.requiredText)) {
+    throw new Error('interceptor.authProbe requires a guarded URL, pathPrefix, and requiredText');
+  }
+  if (probe) safeUrl(probe.url, allowedOrigins);
   const root = path.resolve(config.evidenceRoot, config.jobId ? `job-${digest(config.jobId).slice(0, 16)}` : '.');
   const executable = settings.executable ?? 'interceptor';
+  let contextId = settings.contextId;
   let tabId;
-  let authenticated = false;
+  let contextReady = false;
   let lastElementQuery;
 
+  async function context() {
+    if (contextId) return contextId;
+    const rawContexts = unwrap(await run(executable, ['contexts', '--json']), 'contexts');
+    const entries = Array.isArray(rawContexts) ? rawContexts : rawContexts.contexts ?? rawContexts.items;
+    const ids = Array.isArray(entries) ? [...new Set(entries.map((item) => typeof item === 'string' ? item : item?.id)
+      .filter((item) => typeof item === 'string' && item.trim()))] : [];
+    if (!ids.length) throw new Error('Interceptor has no connected Chromium context');
+    const withScopedTab = [];
+    for (const id of ids) {
+      const reply = unwrap(await run(executable, ['tabs', '--json', '--context', id]), 'tabs');
+      const list = Array.isArray(reply) ? reply : reply.tabs;
+      if (!Array.isArray(list)) throw new Error(`Interceptor tabs reply lacks a list for context ${id}`);
+      if (list.some((item) => {
+        try { return allowedOrigins.has(new URL(item.url).origin); } catch { return false; }
+      })) withScopedTab.push(id);
+    }
+    if (withScopedTab.length > 1) {
+      throw new Error(`Multiple Interceptor contexts have in-scope tabs: ${withScopedTab.join(', ')}; select a profile lane before mapping`);
+    }
+    if (!withScopedTab.length && ids.length > 1) {
+      throw new Error(`Multiple Interceptor contexts are available without an in-scope tab: ${ids.join(', ')}; select a profile lane before mapping`);
+    }
+    contextId = withScopedTab[0] ?? ids[0];
+    return contextId;
+  }
+
   async function command(verb, args = [], { tab = tabId, json = true } = {}) {
-    const flags = [...(json ? ['--json'] : []), '--context', settings.contextId, '--group', settings.group];
+    const flags = [...(json ? ['--json'] : []), '--context', await context(), '--group', group];
     if (tab !== null && tab !== undefined) flags.push('--tab', String(tab));
     const reply = await run(executable, [verb, ...args, ...flags]);
     if (verb === 'read' && reply.warning) throw new Error(`Interceptor read is inconsistent: ${String(reply.warning).slice(0, 200)}`);
@@ -140,7 +175,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
 
   function ownTab(list) {
     const matching = list.filter((item) => item.managed &&
-      JSON.stringify(item.group ?? '').includes(settings.group));
+      (item.group?.label ?? item.group) === group);
     if (matching.length > 1) throw new Error('Multiple tabs exist in the mapper group; choose an explicit tab');
     return matching[0];
   }
@@ -167,15 +202,16 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
   async function selected(url, navigate) {
     if (url) safeUrl(url, allowedOrigins);
     await recoverTab();
-    if (!authenticated && (!navigate || !url)) {
-      throw new Error('Observe a scoped URL with an authenticated probe before using this tab');
+    if (tabId === undefined && (!navigate || !url)) {
+      throw new Error('Observe a scoped URL to open a managed tab before using this page');
+    }
+    if (probe && !contextReady && (!navigate || !url)) {
+      throw new Error('Observe a scoped URL with the configured account probe before using this tab');
     }
     let openedNow = false;
     if (tabId === undefined) {
       const before = new Set((await tabs()).map((item) => String(item.id)));
-      const probe = settings.authProbe;
-      safeUrl(probe.url, allowedOrigins);
-      const opened = await command('open', [probe.url], { tab: null });
+      const opened = await command('open', [probe?.url ?? url], { tab: null });
       const after = await tabs();
       const fromReply = findTabId(opened);
       const candidate = after.find((item) => String(item.id) === String(fromReply))
@@ -184,8 +220,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
       tabId = candidate.id;
       openedNow = true;
     }
-    if (!authenticated) {
-      const probe = settings.authProbe;
+    if (probe && !contextReady) {
       const page = await current();
       // A freshly opened guard that redirected to login has already failed.
       // Navigating it back could hide the redirect and falsely pass the check.
@@ -196,10 +231,13 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
       const guarded = await current();
       if (!new URL(guarded.url).pathname.startsWith(probe.pathPrefix)) throw new Error('Authenticated probe redirected or failed');
       const read = await command('read', ['--full']);
-      if (!JSON.stringify(read).includes(probe.requiredText)) {
+      if (!JSON.stringify(read).toLowerCase().includes(probe.requiredText.toLowerCase())) {
         throw new Error('Authenticated probe did not show its required UI text');
       }
-      authenticated = true;
+      contextReady = true;
+    } else if (!probe && !contextReady) {
+      await current();
+      contextReady = true;
     }
     if (url && navigate) {
       const tab = await current();
@@ -216,19 +254,24 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
 
   const listPages = defineTool({
     name: 'list_scoped_pages',
-    description: 'List the mapper-owned scoped tab in the existing signed-in browser profile. The user\'s other tabs are never selected.',
+    description: 'List the mapper-owned tab and sanitized in-scope entry candidates from the selected Chromium profile. Other tabs are never driven.',
     parameters: obj({}), replay: 'safe',
     execute: async () => {
       await recoverTab();
-      if (!authenticated) return output({ pages: [], note: 'Observe a scoped URL to verify the authenticated profile and open a managed background tab.' });
+      const entryCandidates = [...new Set((await tabs()).flatMap((item) => {
+        try { return [safeUrl(item.url, allowedOrigins)]; } catch { return []; }
+      }))].slice(0, 10);
+      if (!contextReady) return output({ pages: [], entryCandidates,
+        note: probe ? 'Observe a scoped URL to verify the configured account probe.'
+          : 'Observe a scoped URL to open a managed background tab; account identity is unknown.' });
       const tab = await current();
-      return output({ pages: [{ url: safeUrl(tab.url, allowedOrigins), title: preview(tab.title ?? '').slice(0, 200) || 'Untitled page' }] });
+      return output({ pages: [{ url: safeUrl(tab.url, allowedOrigins), title: preview(tab.title ?? '').slice(0, 200) || 'Untitled page' }], entryCandidates });
     },
   });
 
   const observe = defineTool({
     name: 'observe_page',
-    description: 'Capture a scoped view through Interceptor in the existing signed-in Chromium profile. Use a stable sourceId. Returns hashed screenshot and redacted tree/text evidence; no outcome assertion.',
+    description: 'Capture a scoped view through Interceptor in an existing Chromium profile. Use a stable sourceId. Returns hashed screenshot and redacted tree/text evidence; account identity and outcome remain unverified.',
     parameters: obj({ sourceId: str(), url: str() }), replay: 'safe',
     execute: async ({ sourceId, url }) => {
       if (!SOURCE_ID.test(sourceId)) throw new Error('sourceId must be a short stable identifier');
@@ -296,7 +339,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
 
   const queryElements = defineTool({
     name: 'query_scoped_elements',
-    description: 'Find controls in the authenticated mapper tab by a bounded CSS selector, including buttons and tabs omitted from the accessibility tree. Returns up to 20 redacted elements with short-lived refs; use ref:eN in interact_page after a before capture.',
+    description: 'Find controls in the managed scoped tab by a bounded CSS selector, including buttons and tabs omitted from the accessibility tree. Returns up to 20 redacted elements with short-lived refs; use ref:eN in interact_page after a before capture.',
     parameters: obj({ url: str(), selector: str() }), replay: 'safe',
     execute: async ({ url, selector }) => {
       if (!selector || selector.length > 500) throw new Error('A bounded CSS selector is required');
