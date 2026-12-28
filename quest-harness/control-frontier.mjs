@@ -46,18 +46,20 @@ export function controlsFromSnapshot(snapshot, limit = 300) {
   let value;
   try { value = JSON.parse(snapshot); } catch { value = snapshot; }
   const controls = [];
-  function add(role, name, disabled = false) {
+  function add(role, name, disabled = false, ref = null) {
     if (!ROLES.has(role) || controls.length >= limit) return;
-    controls.push({ role, label: safeLabel(name) || '[unlabelled]', disabled: Boolean(disabled) });
+    controls.push({ role, label: safeLabel(name) || '[unlabelled]',
+      disabled: Boolean(disabled), ...(ref ? { ref } : {}) });
   }
   function lines(text) {
     for (const line of text.split('\n')) {
       // Interceptor's `read --full` tree uses indented `[e17] button "Name"`
       // lines. Playwright's ariaSnapshot uses `- button "Name"` instead.
       // The short-lived ref is never used as a durable control identity.
-      const match = /^\s*(?:-\s*|\[e\d+(?:_\d+)?\]\s*)?(button|link|tab|menuitem|checkbox|radio|switch|combobox|textbox|searchbox)\b(?:\s+"([^"]*)"|:\s*([^\[]+))?(.*)$/i.exec(line);
-      if (match) add(match[1].toLowerCase(), match[2] ?? match[3] ?? '',
-        /\bdisabled\b|\baria-disabled\s*=\s*true\b/i.test(match[4] ?? ''));
+      const match = /^\s*(?:-\s*|\[(e\d+(?:_\d+)?)\]\s*)?(button|link|tab|menuitem|checkbox|radio|switch|combobox|textbox|searchbox)\b(?:\s+"([^"]*)"|:\s*([^\[]+))?(.*)$/i.exec(line);
+      if (match) add(match[2].toLowerCase(), match[3] ?? match[4] ?? '',
+        /\bdisabled\b|\baria-disabled\s*=\s*true\b/i.test(match[5] ?? ''),
+        match[1] ?? null);
     }
   }
   function walk(node, depth = 0) {
@@ -145,12 +147,16 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
       const key = routeKey(row.url, origin);
       const parsed = controlsFromSnapshot(tree.bytes.toString('utf8'));
       const occurrence = new Map();
+      const refToKey = new Map();
       const controls = parsed.controls.map((control) => {
-        const identity = `${control.role}\0${control.label}`;
+        const identity = `${control.role}\\0${control.label}`;
         const ordinal = occurrence.get(identity) ?? 0;
         occurrence.set(identity, ordinal + 1);
-        return { key: hash(`${key}\0${identity}\0${ordinal}`).slice(0, 20),
-          ...control, riskHint: riskHint(control), evidenceIds: [row.evidenceId],
+        const controlKey = hash(`${key}\\0${identity}\\0${ordinal}`).slice(0, 20);
+        if (control.ref) refToKey.set(control.ref, controlKey);
+        const { ref, ...durableControl } = control;
+        return { key: controlKey,
+          ...durableControl, riskHint: riskHint(control), evidenceIds: [row.evidenceId],
           captureSourceIds: [row.sourceId] };
       });
       if (!routes.has(key)) routes.set(key, { key, observationIds: [], controls: new Map(),
@@ -164,7 +170,7 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
         if (prior) { prior.evidenceIds.push(row.evidenceId); prior.captureSourceIds.push(row.sourceId); }
         else route.controls.set(control.key, control);
       }
-      verified.set(row.evidenceId, { ...row, key, jobId, part });
+      verified.set(row.evidenceId, { ...row, key, jobId, part, refToKey });
     } catch (error) {
       failures.push({ evidenceId: row.evidenceId, reason: error.message === 'hash_mismatch' ?
         'hash_mismatch' : 'unverified_capture' });
@@ -194,11 +200,15 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
           record.resultUrl !== after.url || !['click', 'fill', 'press', 'select'].includes(record.action)) {
         throw new Error('receipt_mismatch');
       }
-      if (before.key === after.key) ambiguousInteractions.push({ evidenceId: row.evidenceId,
-        beforeEvidenceId: row.beforeEvidenceId, afterEvidenceId: row.afterEvidenceId,
-        routeKey: before.key, action: record.action,
-        snapshotChanged: before.snapshotSha256 !== after.snapshotSha256,
-        effect: 'requires_review' });
+      if (before.key === after.key) {
+        const ref = /^ref:(e\d+(?:_\d+)?)$/.exec(record.selector ?? '')?.[1];
+        ambiguousInteractions.push({ evidenceId: row.evidenceId,
+          beforeEvidenceId: row.beforeEvidenceId, afterEvidenceId: row.afterEvidenceId,
+          routeKey: before.key, action: record.action,
+          attemptedControlKey: ref ? before.refToKey.get(ref) ?? null : null,
+          snapshotChanged: before.snapshotSha256 !== after.snapshotSha256,
+          effect: 'requires_review' });
+      }
     } catch (error) {
       failures.push({ evidenceId: row.evidenceId, reason: error.message === 'hash_mismatch' ?
         'hash_mismatch' : 'unverified_receipt' });
