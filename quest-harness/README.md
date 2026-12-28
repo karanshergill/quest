@@ -98,6 +98,15 @@ may be duplicates of a state or action later linked by another job; the
 coordinator must explain those residuals rather than silently treating them
 as mapped or indefinitely recapturing them.
 
+The read-only control frontier uses up to 160 recent scoped observations and
+interactions, verifies artifact bytes against stored SHA-256 and same-job
+manifests/receipts, then lists visible control roles and ambiguous actions on
+the same route. The coordinator passes a bounded sample to mapper children as
+leads for fresh live inspection. A listed control has not necessarily been
+exercised and its risk hint is not permission to perform an action. Truncation
+and verification failures remain explicit; route coverage and control leads
+are reported separately from accepted claims.
+
 The older bounded job API remains available through a JSON file with `job.id`,
 `job.target`, `job.scope`, and `job.caseIds`. That mode delegates one specified
 slice. The domain-only goal above is the autonomous application-wide path.
