@@ -107,7 +107,9 @@ async function verifiedManifest(config, filename, jobId) {
   if (path.dirname(file) !== actualJobDir || !(await stat(file)).isFile()) {
     throw new Error('Capture manifest is outside its delegated job directory');
   }
-  return { file, manifest: JSON.parse(await readFile(file, 'utf8')) };
+  const bytes = await readFile(file);
+  return { file, manifest: JSON.parse(bytes.toString('utf8')),
+    sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 function exactly(actual, expected, label) {
   if (actual.length !== expected.length || actual.some((value, i) => value !== expected[i])) {
@@ -209,7 +211,7 @@ export async function inspectObservedClaim(rawConfig, claimId) {
     const sourceId = sourcePart(observation.source_id);
     const jobId = String(observation.source_id).slice(0, String(observation.source_id).indexOf('/'));
     const manifestFile = path.join(path.dirname(imageFile.file), `${sourceId}.json`);
-    const { manifest } = await verifiedManifest(config, manifestFile, jobId);
+    const { manifest, sha256: manifestSha256 } = await verifiedManifest(config, manifestFile, jobId);
     if (manifest.sourceId !== sourceId || manifest.url !== observation.address_shown ||
         new Date(manifest.capturedAt).getTime() !== new Date(observation.observed_at).getTime() ||
         manifest.screenshotPath !== imageFile.file || manifest.snapshotPath !== treeFile.file ||
@@ -217,7 +219,8 @@ export async function inspectObservedClaim(rawConfig, claimId) {
       throw new Error('Capture manifest disagrees with the observed occurrence');
     }
     previews.push({ evidenceId: id(observation.id), url: safeUrl(observation.address_shown, config.allowedOrigin),
-      sourceId, snapshot: redacted(treeFile.bytes.toString('utf8')).slice(0, 5000) });
+      sourceId, screenshotSha256: image.sha256, snapshotSha256: tree.sha256,
+      manifestSha256, snapshot: redacted(treeFile.bytes.toString('utf8')).slice(0, 5000) });
   }
 
   let action = null;
@@ -270,6 +273,7 @@ export async function inspectObservedClaim(rawConfig, claimId) {
     definitions = [{ id: actionId, name: redacted(first(actions).name).slice(0, 120) },
       ...states.map((state) => ({ id: id(state.id), name: redacted(state.name).slice(0, 120) }))];
     action = { evidenceId: id(occurrence.id), action: receipt.action,
+      receiptSha256: sha,
       beforeUrl: safeUrl(before.address_shown, config.allowedOrigin),
       afterUrl: safeUrl(after.address_shown, config.allowedOrigin) };
   } else {
