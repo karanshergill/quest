@@ -10,6 +10,7 @@ const CLAIM = /^claim:map_(?:presence|transition)_[a-f0-9]{24}$/;
 const EVIDENCE = /^(?:ui_observation|interaction_occurrence):[a-z][a-z0-9_]{0,79}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const SOURCE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+const REVIEW_JOB = /^quest_[a-f0-9]{24}\.review_[a-f0-9]{20}$/;
 const first = (rows) => Array.isArray(rows) ? rows[0] : rows;
 const id = (value) => typeof value === 'string' ? value :
   value?.tb && value?.id !== undefined ? `${value.tb}:${value.id}` :
@@ -340,6 +341,114 @@ export async function acceptObservedClaim(rawConfig, args) {
     checkMap: first(map)?.number, openGaps: first(gapReport)?.number ?? null };
 }
 
+/** Record a scoped review that did not accept a claim; claim standing is untouched. */
+export async function recordReviewDecision(rawConfig, args) {
+  const config = configFor(rawConfig);
+  if (!CLAIM.test(args.claimId ?? '') || !REVIEW_JOB.test(config.reviewJobId ?? '')) {
+    throw new Error('A delegated reviewer job and narrow claim ID are required');
+  }
+  if (!['declined', 'inconclusive'].includes(args.outcome)) {
+    throw new Error('Only declined or inconclusive review decisions are recorded here');
+  }
+  const reason = text(args.reason, 'Review reason', 30, 400);
+  if (redacted(reason) !== reason) throw new Error('Review reason contains a personal or secret value');
+  const app = `application:${config.applicationId}`;
+  const scope = `mapping_scope:${config.scopeId}`;
+  const context = `observation_context:${config.contextId}`;
+  const decisionId = 'quest_review_decision:review_' +
+    createHash('sha256').update(config.reviewJobId + '/' + args.claimId).digest('hex').slice(0, 24);
+  const decisionFields = 'id, application, scope, context, subject, outcome, reason, ' +
+    'evidence_refs, evidence_verified, verification_issue, review_job_id, reviewer';
+  const [priorRows] = await sql(config, `SELECT ${decisionFields} FROM ${decisionId};`);
+  const prior = first(priorRows);
+  if (prior) {
+    if (id(prior.id) !== decisionId || id(prior.application) !== app ||
+        id(prior.scope) !== scope || id(prior.context) !== context ||
+        id(prior.subject) !== args.claimId || prior.outcome !== args.outcome ||
+        prior.reason !== reason || prior.review_job_id !== config.reviewJobId ||
+        prior.reviewer !== 'quest-reviewer') {
+      throw new Error('Review decision replay disagrees with the stored result');
+    }
+    return { decisionId, claimId: args.claimId, outcome: prior.outcome,
+      evidenceRefs: sorted((prior.evidence_refs ?? []).map(id)),
+      evidenceVerified: prior.evidence_verified,
+      verificationIssue: prior.verification_issue ?? null,
+      claimStanding: 'candidate_at_decision', replay: true };
+  }
+  let inspected = null;
+  let verificationIssue = null;
+  try { inspected = await inspectObservedClaim(config, args.claimId); }
+  catch (error) {
+    if (args.outcome === 'declined') throw new Error('Decline requires verified scoped evidence');
+    verificationIssue = /(?:digest|sha-256|artifact|manifest|receipt|capture|file)/i.test(error.message) ?
+      'artifact_or_capture_verification_failed' : 'structural_review_incomplete';
+  }
+  const [claims, supports, cases, contexts, scopes] = await sql(config, [
+    `SELECT id, application, basis, source, standing, missing FROM ${args.claimId}`,
+    `SELECT out FROM supported_by WHERE in = ${args.claimId} LIMIT 21`,
+    `SELECT id, status, observed_context, evidence_refs FROM coverage_case WHERE application = ${app} AND scope = ${scope} LIMIT 1001`,
+    `SELECT id, application FROM ${context}`,
+    `SELECT id, application FROM ${scope}`,
+  ].join(';\n') + ';');
+  const claim = first(claims);
+  if (!claim || id(claim.application) !== app || claim.basis !== 'observed' ||
+      claim.source !== 'app_explorer' || claim.standing !== 'candidate' ||
+      claim.missing != null || id(first(contexts)?.application) !== app ||
+      id(first(scopes)?.application) !== app || cases.length > 1000 || supports.length > 20) {
+    throw new Error('Review decision is not a scoped observed candidate');
+  }
+  const evidenceIds = sorted(supports.map((row) => id(row.out)));
+  if (!evidenceIds.length || evidenceIds.some((value) => !EVIDENCE.test(value))) {
+    throw new Error('Review decision lacks direct typed evidence');
+  }
+  const linked = new Set(cases.filter((row) =>
+    ['observed_unmapped', 'reconciled'].includes(row.status) &&
+    id(row.observed_context) === context)
+    .flatMap((row) => (row.evidence_refs ?? []).map(id)));
+  if (evidenceIds.some((value) => !linked.has(value))) {
+    throw new Error('Review decision evidence is not case-linked in this scope');
+  }
+  const obsIds = evidenceIds.filter((value) => value.startsWith('ui_observation:'));
+  const interactionIds = evidenceIds.filter((value) => value.startsWith('interaction_occurrence:'));
+  const [observations, interactions] = await sql(config, [
+    obsIds.length ? `SELECT id, application, context, source FROM ui_observation WHERE id IN [${obsIds.join(',')}] LIMIT 20` : 'RETURN []',
+    interactionIds.length ? `SELECT id, application, context, source FROM interaction_occurrence WHERE id IN [${interactionIds.join(',')}] LIMIT 20` : 'RETURN []',
+  ].join(';\n') + ';');
+  const evidence = [...observations, ...interactions];
+  if (evidence.length !== evidenceIds.length ||
+      evidence.some((row) => id(row.application) !== app ||
+        id(row.context) !== context || row.source !== 'app_explorer') ||
+      sorted(evidence.map((row) => id(row.id))).some((value, i) => value !== evidenceIds[i])) {
+    throw new Error('Review decision evidence belongs to another context or is missing');
+  }
+  if (inspected && (inspected.standing !== 'candidate' ||
+      inspected.evidenceIds.length !== evidenceIds.length ||
+      inspected.evidenceIds.some((value, i) => value !== evidenceIds[i]))) {
+    throw new Error('Verified review evidence changed before decision');
+  }
+  const evidenceVerified = Boolean(inspected);
+  await sql(config, [
+    'BEGIN',
+    `UPDATE ONLY ${app} SET turn += 1 RETURN NONE`,
+    `INSERT IGNORE INTO quest_review_decision { id: ${decisionId}, application: ${app}, scope: ${scope}, context: ${context}, subject: ${args.claimId}, outcome: ${q(args.outcome)}, reason: ${q(reason)}, evidence_refs: [${evidenceIds.join(',')}], evidence_verified: ${evidenceVerified}, verification_issue: ${verificationIssue ? q(verificationIssue) : 'NONE'}, review_job_id: ${q(config.reviewJobId)}, reviewer: 'quest-reviewer' }`,
+    'COMMIT',
+  ].join(';\n') + ';');
+  const [decisions] = await sql(config, `SELECT ${decisionFields} FROM ${decisionId};`);
+  const decision = first(decisions);
+  if (!decision || id(decision.id) !== decisionId || id(decision.application) !== app ||
+      id(decision.scope) !== scope || id(decision.context) !== context ||
+      id(decision.subject) !== args.claimId || decision.outcome !== args.outcome ||
+      decision.reason !== reason || decision.evidence_verified !== evidenceVerified ||
+      decision.verification_issue !== verificationIssue ||
+      decision.review_job_id !== config.reviewJobId || decision.reviewer !== 'quest-reviewer' ||
+      sorted((decision.evidence_refs ?? []).map(id)).join(',') !== evidenceIds.join(',')) {
+    throw new Error('Review decision replay disagrees with the stored result');
+  }
+  return { decisionId, claimId: args.claimId, outcome: args.outcome,
+    evidenceRefs: evidenceIds, evidenceVerified, verificationIssue,
+    claimStanding: 'candidate' };
+}
+
 /** Install on a review child only. It has no browser or map-authoring tools. */
 export function createClaimReviewerExtension(config) {
   const validated = configFor(config);
@@ -358,6 +467,11 @@ export function createClaimReviewerExtension(config) {
       parameters: obj({ claimId: str(), reviewedEvidenceIds: arr(str()),
         observationAnchors: arr(obj({ evidenceId: str(), quote: str() })), reason: str() }),
       execute: async (args) => ({ output: [{ type: 'text', text: JSON.stringify(await acceptObservedClaim(validated, args)) }] }),
+    }),
+    defineTool({ name: 'record_review_decision', replay: 'safe',
+      description: 'Record a case-linked declined or inconclusive review without changing claim standing. Decline requires verified artifacts; inconclusive records whether evidence verification failed.',
+      parameters: obj({ claimId: str(), outcome: str(), reason: str() }),
+      execute: async (args) => ({ output: [{ type: 'text', text: JSON.stringify(await recordReviewDecision(validated, args)) }] }),
     }),
   ] });
 }
