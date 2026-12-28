@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { inspectObservedClaim, acceptObservedClaim } from '../mapper-review.mjs';
+import { inspectObservedClaim, acceptObservedClaim, recordReviewDecision } from '../mapper-review.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const claimId = 'claim:map_presence_aaaaaaaaaaaaaaaaaaaaaaaa';
@@ -279,5 +279,66 @@ test('navigation review refuses receipt tamper and unbracketed action', async ()
     unbracketed[1][1][0].observed_at = '2026-12-29T12:00:03.000Z';
     await assert.rejects(() => inspectObservedClaim(f.withReplies(unbracketed), f.navClaim),
       /does not bracket/);
+  } finally { await f.cleanup(); }
+});
+
+test('declined review is scoped, evidence-linked, immutable, and never promotes a claim', async () => {
+  const f = await fixture();
+  try {
+    const reviewJobId = 'quest_' + 'a'.repeat(24) + '.review_' + 'b'.repeat(20);
+    const decisionId = 'quest_review_decision:review_' + sha(reviewJobId + '/' + claimId).slice(0, 24);
+    const reason = 'The verified visible heading does not support the proposed label.';
+    const basis = [f.inspection[0][0], [{ out: observationId }],
+      f.inspection[0][3], f.inspection[0][4], f.inspection[0][5]];
+    const evidence = [[f.inspection[1][0][0]], []];
+    const decision = { id: decisionId, application: app, scope, context,
+      subject: claimId, outcome: 'declined', reason,
+      evidence_refs: [observationId], evidence_verified: true,
+      verification_issue: null, review_job_id: reviewJobId, reviewer: 'quest-reviewer' };
+    const config = f.withReplies([[[]], ...f.inspection, basis, evidence,
+      [[], [], [], []], [[decision]]]);
+    config.reviewJobId = reviewJobId;
+    const result = await recordReviewDecision(config, { claimId, outcome: 'declined', reason });
+    assert.equal(result.decisionId, decisionId);
+    assert.equal(result.claimStanding, 'candidate');
+    assert.equal(result.evidenceVerified, true);
+    assert.deepEqual(result.evidenceRefs, [observationId]);
+    assert.ok(config.statements.some((statement) => statement.includes('INSERT IGNORE INTO quest_review_decision')));
+    assert.equal(config.statements.some((statement) => statement.includes('standing_change')), false);
+    const replayConfig = f.withReplies([[[decision]]]);
+    replayConfig.reviewJobId = reviewJobId;
+    const replay = await recordReviewDecision(replayConfig, { claimId, outcome: 'declined', reason });
+    assert.equal(replay.replay, true);
+    assert.equal(replayConfig.statements.length, 1);
+  } finally { await f.cleanup(); }
+});
+
+test('inconclusive review records exact scoped support when artifact verification fails', async () => {
+  const f = await fixture();
+  try {
+    await writeFile(f.snapshotPath, 'tampered bytes');
+    const reviewJobId = 'quest_' + 'c'.repeat(24) + '.review_' + 'd'.repeat(20);
+    const decisionId = 'quest_review_decision:review_' + sha(reviewJobId + '/' + claimId).slice(0, 24);
+    const reason = 'The snapshot bytes no longer match the stored digest.';
+    const basis = [f.inspection[0][0], [{ out: observationId }],
+      f.inspection[0][3], f.inspection[0][4], f.inspection[0][5]];
+    const decision = { id: decisionId, application: app, scope, context,
+      subject: claimId, outcome: 'inconclusive', reason,
+      evidence_refs: [observationId], evidence_verified: false,
+      verification_issue: 'artifact_or_capture_verification_failed',
+      review_job_id: reviewJobId, reviewer: 'quest-reviewer' };
+    const config = f.withReplies([[[]], ...f.inspection.slice(0, 3), basis,
+      [[f.inspection[1][0][0]], []], [[], [], [], []], [[decision]]]);
+    config.reviewJobId = reviewJobId;
+    const result = await recordReviewDecision(config, { claimId, outcome: 'inconclusive', reason });
+    assert.equal(result.evidenceVerified, false);
+    assert.equal(result.verificationIssue, 'artifact_or_capture_verification_failed');
+    assert.equal(result.claimStanding, 'candidate');
+    const foreign = [basis[0], basis[1], [{ ...basis[2][0], evidence_refs: [] }],
+      basis[3], basis[4]];
+    const rejected = f.withReplies([[[]], ...f.inspection.slice(0, 3), foreign]);
+    rejected.reviewJobId = 'quest_' + 'e'.repeat(24) + '.review_' + 'f'.repeat(20);
+    await assert.rejects(() => recordReviewDecision(rejected,
+      { claimId, outcome: 'inconclusive', reason }), /not case-linked/);
   } finally { await f.cleanup(); }
 });
