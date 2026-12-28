@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { readMapContext, recordMapPresence } from '../mapper-db.mjs';
 import { recordMapUiTransition } from '../mapper-transition.mjs';
 import { recordMapCaseProgress } from '../mapper-case.mjs';
+import { bootstrapDomainScope, resolveDomainScope } from '../mapper-bootstrap.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const password = 'quest-fixture-only';
@@ -187,6 +188,81 @@ try {
   const [caseRows] = await query(base, 'SELECT status, observed_context, evidence_refs FROM coverage_case:fixture_view;');
   assert.equal(caseRows[0].status, 'observed_unmapped');
   assert.equal(caseRows[0].evidence_refs.length, 2);
+
+  // A fresh autonomous run starts from an exact domain and a same-job capture.
+  // It does not import the manually seeded fixture scope or its case queue.
+  const bootstrapJobId = 'fixture-domain-job';
+  const bootstrapRoot = path.join(temp, 'job-' + sha(bootstrapJobId).slice(0, 16));
+  await mkdir(bootstrapRoot);
+  async function bootstrapCapture(sourceId, captureUrl) {
+    const screenshot = Buffer.from('captured browser screenshot for ' + sourceId);
+    const snapshot = Buffer.from('- heading "Entry"\n');
+    const screenshotPath = path.join(bootstrapRoot, sourceId + '.png');
+    const snapshotPath = path.join(bootstrapRoot, sourceId + '.snapshot.txt');
+    await writeFile(screenshotPath, screenshot);
+    await writeFile(snapshotPath, snapshot);
+    await writeFile(path.join(bootstrapRoot, sourceId + '.json'), JSON.stringify({
+      sourceId, url: captureUrl, title: 'Entry', capturedAt: new Date().toISOString(),
+      screenshotPath, screenshotSha256: sha(screenshot),
+      snapshotPath, snapshotSha256: sha(snapshot),
+    }));
+  }
+  const bootstrapConfig = {
+    url: base, namespace, database, username: 'root', password,
+    jobId: bootstrapJobId, evidenceRoot: temp,
+    allowedOrigins: ['https://fresh.example.test', 'https://fixture.example.test'],
+  };
+  await bootstrapCapture('wrong-origin', 'https://fixture.example.test/');
+  await assert.rejects(
+    bootstrapDomainScope(bootstrapConfig, 'fresh.example.test', 'wrong-origin'),
+    /origin does not match/,
+  );
+  const beforeBootstrap = await resolveDomainScope(bootstrapConfig, 'fresh.example.test');
+  assert.equal(beforeBootstrap.bootstrapNeeded, true);
+  await bootstrapCapture('fresh-entry', 'https://fresh.example.test/');
+  const fresh = await bootstrapDomainScope(bootstrapConfig, 'fresh.example.test', 'fresh-entry');
+  const repeatedFresh = await bootstrapDomainScope(bootstrapConfig, 'fresh.example.test', 'fresh-entry');
+  assert.equal(fresh.bootstrapNeeded, false);
+  assert.equal(fresh.provisional, true);
+  assert.equal(fresh.contextId, repeatedFresh.contextId);
+  assert.equal(fresh.entryCase.caseId, repeatedFresh.entryCase.caseId);
+  assert.equal(fresh.entryCase.status, 'unvisited');
+  const [freshContext, freshCases, freshRelation] = await query(base, [
+    `SELECT identity, release, settings FROM observation_context:${fresh.contextId}`,
+    `SELECT source_id, status, discovered_job_id, discovered_capture_source_id, discovered_capture_sha256 FROM coverage_case WHERE scope = mapping_scope:${fresh.scopeId}`,
+    `SELECT id FROM served_by:${fresh.servedById}`,
+  ].join(';\n') + ';');
+  assert.equal(freshContext[0].identity, 'unknown');
+  assert.equal(freshContext[0].release, 'unknown');
+  assert.equal(freshContext[0].settings, 'unknown');
+  assert.equal(freshCases.length, 1);
+  assert.equal(freshCases[0].discovered_job_id, bootstrapJobId);
+  assert.equal(freshCases[0].discovered_capture_source_id, 'fresh-entry');
+  assert.equal(freshCases[0].discovered_capture_sha256,
+    sha(await readFile(path.join(bootstrapRoot, 'fresh-entry.json'))));
+  assert.equal(freshRelation.length, 1);
+
+  // An existing app/site/host is reused while its manually seeded scope and
+  // account context remain separate from autonomous browser discovery.
+  await query(base, `
+    CREATE site:fixture_host SET application=application:fixture, slug='fixture.example.test', name='Fixture host';
+    CREATE host:fixture_host SET hostname='fixture.example.test', port=443;
+    INSERT RELATION IGNORE INTO served_by { id: served_by:fixture_host, in: site:fixture_host,
+      out: host:fixture_host, environment: environment:fixture };
+  `);
+  await bootstrapCapture('existing-entry', 'https://fixture.example.test/');
+  const existing = await bootstrapDomainScope(bootstrapConfig, 'fixture.example.test', 'existing-entry');
+  assert.equal(existing.applicationId, 'fixture');
+  assert.equal(existing.siteId, 'fixture_host');
+  assert.equal(existing.environmentId, 'fixture');
+  assert.notEqual(existing.contextId, 'fixture');
+  assert.notEqual(existing.scopeId, 'fixture');
+  const [seededScopeCases, autonomousScopeCases] = await query(base, [
+    'SELECT id FROM coverage_case WHERE scope = mapping_scope:fixture',
+    `SELECT id FROM coverage_case WHERE scope = mapping_scope:${existing.scopeId}`,
+  ].join(';\n') + ';');
+  assert.equal(seededScopeCases.length, 1);
+  assert.equal(autonomousScopeCases.length, 1);
   console.log(JSON.stringify({ status: 'passed', observation: first.observation,
     claim: first.claim, standing: first.standing, transition: transition.leadsTo,
     checkMap: caseProgress.checkMap, openGaps: transition.openGaps, caseStatus: caseProgress.status }));
