@@ -11,6 +11,9 @@ DEFINE FIELD OVERWRITE status ON coverage_case TYPE string ASSERT $value IN ['re
 DEFINE FIELD OVERWRITE evidence ON coverage_case TYPE array<string> DEFAULT [] COMMENT 'Legacy local paths; the audit validates these against artifact references and SHA-256.';
 DEFINE FIELD OVERWRITE evidence_refs ON coverage_case TYPE option<array<record<ui_observation | interaction_occurrence | artifact>>> REFERENCE ON DELETE REJECT DEFAULT [];
 DEFINE FIELD OVERWRITE map_records ON coverage_case TYPE array<record> REFERENCE ON DELETE REJECT DEFAULT [];
+DEFINE FIELD OVERWRITE discovered_job_id ON coverage_case TYPE option<string> COMMENT 'Mapper job that registered this case from verified browser evidence.';
+DEFINE FIELD OVERWRITE discovered_capture_source_id ON coverage_case TYPE option<string> COMMENT 'Same-job capture source that established this discovered case.';
+DEFINE FIELD OVERWRITE discovered_capture_sha256 ON coverage_case TYPE option<string> ASSERT $value = NONE OR string::len($value) = 64 COMMENT 'Digest of the source capture screenshot at registration.';
 DEFINE FIELD OVERWRITE reason ON coverage_case TYPE option<string>;
 DEFINE FIELD OVERWRITE reviewer ON coverage_case TYPE option<string>;
 DEFINE FIELD OVERWRITE checked_at ON coverage_case TYPE datetime DEFAULT time::now();
