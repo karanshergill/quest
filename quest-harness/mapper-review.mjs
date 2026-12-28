@@ -150,8 +150,10 @@ export async function inspectObservedClaim(rawConfig, claimId) {
     .filter((row) => ['observed_unmapped', 'reconciled'].includes(row.status) &&
       id(row.observed_context) === context)
     .flatMap((row) => (row.evidence_refs ?? []).map(id)));
-  if (evidenceIds.some((value) => !linked.has(value))) {
-    throw new Error('Every direct support must be linked to a case in this scope');
+  const linkedCount = evidenceIds.filter((value) => linked.has(value)).length;
+  if (linkedCount !== evidenceIds.length) {
+    throw new Error('Only ' + linkedCount + '/' + evidenceIds.length +
+      ' direct supports are linked to a case in this scope');
   }
   const coveredIds = sorted(covered.map((row) => id(row.out)));
   if (covered.some((row) => row.values === 'all' || !Array.isArray(row.values) ||
