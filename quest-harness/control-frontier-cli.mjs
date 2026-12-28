@@ -63,17 +63,32 @@ export function boundRecentEvidence(observations, interactions, limit = 200) {
 }
 
 /** Read-only adapter; the verifier refuses missing and conflicting digest inputs. */
-export async function readScopedControlFrontier(operator, domain, { maxControls = 250, controlAfterKey = '' } = {}) {
+export async function readScopedControlFrontier(operator, domain, { maxControls = 250,
+  controlAfterKey = '', snapshotCutoff = null } = {}) {
   const parsed = normalizeDomain(domain);
   const config = { ...operator.surreal };
   if (!config.password) throw new Error('SurrealDB password is required');
   const plan = await resolveDomainScope({ ...config, allowedOrigins: [parsed.origin] }, parsed.hostname);
   if (plan.bootstrapNeeded) throw new Error('No autonomous scope exists for this domain');
   const context = checked(`observation_context:${plan.contextId}`);
+  if (snapshotCutoff !== null &&
+      (typeof snapshotCutoff !== 'string' ||
+       !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/.test(snapshotCutoff) ||
+       !Number.isFinite(Date.parse(snapshotCutoff)) ||
+       new Date(snapshotCutoff).toISOString() !== snapshotCutoff ||
+       Date.parse(snapshotCutoff) > Date.now() + 60_000)) {
+    throw new Error('Invalid frozen evidence cutoff');
+  }
+  const frozen = snapshotCutoff ? ` AND observed_at <= d'${snapshotCutoff}'` : '';
   const [observationRows, interactionRows] = await sql(config, [
-    `SELECT id, source_id, address_shown FROM ui_observation WHERE context = ${context} ORDER BY observed_at DESC LIMIT 201`,
+    `SELECT id, source_id, address_shown FROM ui_observation WHERE context = ${context}${frozen} ORDER BY observed_at DESC LIMIT 201`,
     `SELECT id, source_id, before, after FROM interaction_occurrence WHERE context = ${context} ORDER BY observed_at DESC LIMIT 201`,
   ].join(';\n') + ';');
+  const deferred = snapshotCutoff ? await sql(config, [
+    `SELECT id FROM ui_observation WHERE context = ${context} AND observed_at > d'${snapshotCutoff}' LIMIT 1`,
+    `SELECT id FROM interaction_occurrence WHERE context = ${context} AND observed_at > d'${snapshotCutoff}' LIMIT 1`,
+  ].join(';\\n') + ';') : [[], []];
+  const newerEvidenceDeferred = deferred.some((rows) => Array.isArray(rows) && rows.length > 0);
   const bounded = boundRecentEvidence(observationRows, interactionRows);
   const { observations, interactions, sourceTruncated } = bounded;
   const scopedObservations = observations.filter((row) => matchingOrigin(row.address_shown, parsed.origin));
@@ -121,7 +136,8 @@ export async function readScopedControlFrontier(operator, domain, { maxControls 
     contextId: `observation_context:${plan.contextId}`,
     scanTruncated: sourceTruncated || frontier.scanTruncated,
     truncated: sourceTruncated || frontier.truncated,
-    sourceTruncated, omittedAtLeast: bounded.omittedAtLeast };
+    sourceTruncated, omittedAtLeast: bounded.omittedAtLeast,
+    snapshotCutoff, newerEvidenceDeferred };
 }
 
 async function main() {
