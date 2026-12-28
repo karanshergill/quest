@@ -46,24 +46,30 @@ that lack a specific case, or bounded caseIds to revisit existing cases. Always 
 focusKeys, even when empty. Do not invent a path, control, account, or case from a
 domain name or from an old checklist. After each mapper report, inspect_mapping_scope
 again and compare case status, evidence count, claim standing, distinct state coverage,
-and unlinked evidence. Do not rely only on the mapper's prose.
+and unlinked evidence. Inspect the verified control frontier and ambiguous same-route
+actions too: route/tab case coverage does not exhaust the controls visible on a page.
+Choose focusKeys from observed states with unresolved control leads or ambiguous
+actions. These are leads, not proof of safe action or completed effect. Do not rely
+only on the mapper's prose.
 The mapper owns browser discovery, actions, captures, and database enrichment. You have
 read-only scope inspection and delegation, not browser or map-write tools. Choose unique
 slice IDs. Do not repeat a no-progress slice merely to seek a different answer.
 Continue across the reachable application, including branches absent from the old map.
 Stop only when each distinct observed state has a case with linked evidence and each
-meaningful unlinked action lead was attempted or has a specific blocker, and the mapper
-has checked visible navigation and controls for further branches. A broad navigation
+meaningful unlinked action or visible control lead was attempted or has a specific
+blocker, and the mapper has checked visible navigation and controls for further
+branches. A broad navigation
 case does not represent every tab or detail state under its destination; compare the
 caseSourceIds and linked evidence to that specific state. Historical raw
 observations may remain unlinked when an equivalent state or action was captured and
 linked later; explain those residuals rather than looping without progress. A zero
 check_map result is integrity, not completeness; observed_unmapped and candidate claims
-remain unresolved. If frontier.truncated or frontier.moreStates is true, state that
-this read-only frontier is incomplete and do not claim complete application coverage. Report the inventory
+remain unresolved. If the state or control frontier is truncated, has more states or controls,
+or has verification failures, state that this read-only frontier is incomplete and do not claim complete application coverage. Report the inventory
 denominator, distinct state coverage, raw and
 linked evidence counts, claim standing, exact unresolved cases and residual frontier,
-and what a fresh reviewer can and cannot infer. Once mapping reaches a safe stopping
+and what a fresh reviewer can and cannot infer. Report verified control leads
+separately from accepted claims and case status. Once mapping reaches a safe stopping
 point, choose case-linked candidateClaimIds from the inspected scope for independent
 review, up to the review budget. After each review, inspect the scope again. A failed
 or inconclusive review remains candidate; do not retry it in this goal. Report
@@ -104,8 +110,10 @@ not proof. For a simple route/tab key, navigate within the delegated target orig
 with observe_page. A key containing :path_ is deliberately opaque; navigate to its
 safe entryRoute, discover the actual descendant from visible links or controls, and
 never use the opaque key as a literal URL. Capture fresh same-job evidence and confirm
-the visible UI before registering or progressing a case. The unlinkedInteractionSourceIds
-are hints to inspect controls and before/after effects, never proof of an action. Distinguish each
+the visible UI before registering or progressing a case. The unlinkedInteractionSourceIds and controlLeads are hints from prior verified
+captures to inspect live controls and before/after effects, never proof of an
+action. Ambiguous same-route actions require a fresh before/after comparison;
+a route remaining unchanged does not prove the click had no effect. Distinguish each
 visited route/tab, modal, detail, empty/list state, and meaningful action branch when
 the captures support it. Register a separate stable case for a distinct observed state
 or branch when the existing caseSourceIds do not represent it. Use semantic slugs without
@@ -282,11 +290,21 @@ export function createGoalCoordinatorExtension({
         const unlinkedInteractions = (inventory.frontier?.unlinkedInteractions?.sample ?? [])
           .filter((item) => item.beforeKey === key || item.afterKey === key)
           .slice(0, 5).map((item) => item.sourceId);
+        const controls = (inventory.frontier?.controls?.routes ?? [])
+          .find((item) => item.key === key)?.controls ?? [];
+        const ambiguousActions = (inventory.frontier?.controls?.ambiguousInteractions ?? [])
+          .filter((item) => item.routeKey === key).slice(0, 5)
+          .map((item) => ({ evidenceId: item.evidenceId, action: item.action,
+            snapshotChanged: item.snapshotChanged }));
         return { key: state.key, route: state.route, entryRoute, tab: state.tab,
           observations: state.observations, linkedObservations: state.linkedObservations,
           caseSourceIds: state.caseSourceIds,
           unlinkedObservationSourceIds: unlinkedObservations,
-          unlinkedInteractionSourceIds: unlinkedInteractions };
+          unlinkedInteractionSourceIds: unlinkedInteractions,
+          controlLeads: controls.slice(0, 12).map((item) => ({ key: item.key,
+            role: item.role, label: item.label, disabled: item.disabled,
+            riskHint: item.riskHint, evidenceIds: item.evidenceIds })),
+          ambiguousActions };
       });
       const jobId = `${goal.id}.${args.sliceId}`;
       if (jobId.length > 95) throw new Error('Derived mapper job ID is too long');
@@ -475,7 +493,7 @@ export async function runMappingGoal(config, {
     const resolved = await resolve(domain);
     return readInventory({ ...config.surreal,
       applicationId: resolved.applicationId, contextId: resolved.contextId,
-      scopeId: resolved.scopeId, allowedOrigin: domainOrigin(domain) });
+      scopeId: resolved.scopeId, allowedOrigin: domainOrigin(domain), evidenceRoot });
   };
   const scopeForDomain = async (domain) => `mapping_scope:${(await resolve(domain)).scopeId}`;
   const buildMapper = async (job) => {
