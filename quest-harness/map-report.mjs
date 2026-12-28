@@ -1,0 +1,209 @@
+import { createHash } from 'node:crypto';
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const RECORD = /^[a-z_][a-z0-9_]*:[A-Za-z0-9_]+$/;
+const SOURCE = /^[a-z0-9][a-z0-9_.:-]{0,160}$/;
+const ROUTE = /^\/(?:(?:[a-z]{2,30}|:path_[a-f0-9]{10})(?:\/:path_[a-f0-9]{10})?)?(?:\?tab=[a-z][a-z0-9_-]{0,39})?$/;
+const ROLE = new Set(['button', 'link', 'tab', 'menuitem', 'checkbox', 'radio',
+  'switch', 'combobox', 'textbox', 'searchbox']);
+const RISK = new Set(['disabled', 'consequential', 'input', 'unknown_effect']);
+const STATUS = new Set(['reconciled', 'observed_unmapped', 'unvisited', 'blocked', 'excluded']);
+const SHA = /^[a-f0-9]{64}$/;
+const MAX_INPUT = 20_000_000;
+
+const rows = (value, cap = 6000) => Array.isArray(value) ? value.slice(0, cap) : [];
+const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+const record = (value) => RECORD.test(value ?? '') ? value : '[invalid record]';
+const source = (value) => SOURCE.test(value ?? '') ? value : '[redacted]';
+const route = (value) => ROUTE.test(value ?? '') ? value : '[invalid route]';
+const choice = (value, choices) => choices.has(value) ? value : 'unknown';
+const mark = (value) => value ? 'yes' : 'no';
+const list = (values, cap = 6) => {
+  const safe = values.filter(Boolean);
+  return safe.length ? `${safe.slice(0, cap).join(', ')}${safe.length > cap ? ` (+${safe.length - cap})` : ''}` : '—';
+};
+const table = (head, body) => [
+  `| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`,
+  ...(body.length ? body : [head.map(() => '—')]).map((row) => `| ${row.join(' | ')} |`),
+  '',
+];
+
+/** The exporter fingerprint detects a modified index, not authenticity of the server. */
+export function verifyHandoff(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      input.format !== 'quest.black-box.handoff.v1' || !SHA.test(input.fingerprintSha256 ?? '')) {
+    throw new Error('Expected a Quest handoff v1 with SHA-256 fingerprint');
+  }
+  const { fingerprintSha256, ...body } = input;
+  const actual = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+  if (actual !== fingerprintSha256) throw new Error('Handoff fingerprint mismatch');
+  if (!/^[a-z0-9.-]{1,253}$/.test(input.domain ?? '') ||
+      input.origin !== `https://${input.domain}`) throw new Error('Unexpected handoff origin');
+  return input;
+}
+
+/** Render an evidence index. Arbitrary page text, labels, reasons and raw captures are omitted. */
+export function renderMapReport(raw) {
+  const data = verifyHandoff(raw);
+  const inventory = data.inventory ?? {};
+  const audit = data.audit ?? {};
+  const cases = rows(inventory.cases, 1000);
+  const observations = rows(data.observations, 2000);
+  const interactions = rows(data.interactions, 2000);
+  const claims = rows(data.claims, 3000);
+  const control = inventory.frontier?.controls ?? {};
+  const controlRoutes = rows(control.routes, 50);
+  const byObservation = new Map(observations.map((item) => [item.id, route(item.routeKey)]));
+  const byInteraction = new Map(interactions.map((item) => [item.id, item]));
+  const evidenceRoute = (ref) => {
+    if (byObservation.has(ref)) return [byObservation.get(ref)];
+    const action = byInteraction.get(ref);
+    return action ? [byObservation.get(action.before), byObservation.get(action.after)].filter(Boolean) : [];
+  };
+  const routeCounts = new Map();
+  for (const item of observations) {
+    const key = route(item.routeKey);
+    if (!routeCounts.has(key)) routeCounts.set(key, { observations: 0, linked: 0, cases: new Set() });
+    const value = routeCounts.get(key);
+    value.observations++;
+    if (item.linkedToCase) value.linked++;
+  }
+  for (const item of cases) for (const ref of rows(item.evidenceRefs, 1000)) {
+    for (const key of evidenceRoute(ref)) routeCounts.get(key)?.cases.add(source(item.sourceId));
+  }
+  const pairs = new Map();
+  for (const item of interactions) {
+    const before = byObservation.get(item.before);
+    const after = byObservation.get(item.after);
+    if (!before || !after) continue;
+    const key = `${before}\u0000${after}`;
+    const value = pairs.get(key) ?? { before, after, count: 0, evidence: [] };
+    value.count++;
+    value.evidence.push(record(item.id));
+    pairs.set(key, value);
+  }
+  const artifactStatus = audit.artifactStatus ?? {};
+  const claimAudit = audit.claimReview ?? {};
+  const network = audit.networkEvidence ?? {};
+  const gap = inventory.gaps ?? {};
+  const lines = [
+    `# Application map evidence index: ${data.domain}`, '',
+    `Handoff fingerprint: \`${data.fingerprintSha256}\``, '',
+    '**Coverage is not asserted.** This report describes one observed context and its recorded evidence. A route, control lead, or zero integrity error does not prove a completed workflow or the entire application. Raw captures remain in the private evidence directory and are not included here.', '',
+    '## Scope and integrity', '',
+    ...table(['Field', 'Value'], [
+      ['Application', record(data.application)], ['Environment', record(data.environment)],
+      ['Context', record(data.context)], ['Mapping scope', record(data.scope)],
+      ['Account identity', 'unknown unless separately verified'],
+      ['Other roles and populated states', 'not observed in this context'],
+      ['Recorded cases', String(cases.length)], ['Open map gaps', String(count(gap.number))],
+      ['Integrity violations', String(count(inventory.checkMap?.number))],
+      ['Rules checked', String(count(inventory.checkMap?.rulesChecked))],
+      ['Evidence references complete', mark(audit.evidenceReferencesComplete)],
+      ['Independent review', audit.independentReview === 'partial recorded claim review' ? 'partial' : 'none recorded'],
+    ]),
+    '## Case coverage', '',
+    ...table(['Status', 'Count'], [...STATUS].map((status) => [status, String(count(inventory.counts?.[status]))])),
+    ...table(['Case source', 'Area', 'Status', 'Recorded routes', 'Evidence refs', 'Map records'],
+      cases.map((item) => [source(item.sourceId), source(item.area), choice(item.status, STATUS),
+        list([...new Set(rows(item.evidenceRefs, 1000).flatMap(evidenceRoute))].sort(), 4),
+        String(rows(item.evidenceRefs, 1000).length), String(rows(item.mapRecords, 1000).length)])),
+    'Case names and page text are omitted here to avoid exposing account content. Source IDs and evidence IDs can be resolved in the private JSON and captures.', '',
+    '## Observed route and tab states', '',
+    ...table(['Route key', 'Observations', 'Case linked observations', 'Case sources'],
+      [...routeCounts].sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, value]) => [key, String(value.observations), String(value.linked),
+          list([...value.cases].sort(), 5)])),
+    '### Recorded before and after route pairs', '',
+    'These are interaction capture pairs. Same-route actions and changed routes need semantic review before a navigation or outcome claim is accepted.', '',
+    ...table(['Before', 'After', 'Records', 'Evidence IDs'],
+      [...pairs.values()].sort((a, b) => a.before.localeCompare(b.before) || a.after.localeCompare(b.after))
+        .map((item) => [item.before, item.after, String(item.count), list(item.evidence, 3)])),
+    '## Visible control leads', '',
+    `Verified observations in bounded control scan: ${count(control.observationsVerified)} of ${count(control.observationsScanned)}. Same-route ambiguous interactions: ${count(control.ambiguousInteractionCount)}. Unparsed captures: ${count(control.unparsedCaptureCount)}. Verification failures: ${count(control.failures?.count)}. Frontier truncated: ${mark(control.truncated || control.moreRoutes || control.moreControls)}.`, '',
+    'Control labels are omitted; keys, roles, risk hints and evidence IDs point to private captures. A risk hint does not authorize or prove an action.', '',
+    ...table(['Route', 'Visible controls', 'Shown leads', 'Risk hints in shown leads', 'Sample truncated'],
+      controlRoutes.map((item) => {
+        const visible = rows(item.controls, 12);
+        const risks = [...RISK].map((risk) => `${risk}:${visible.filter((lead) => lead.riskHint === risk).length}`);
+        return [route(item.key), String(count(item.controlCount)), String(visible.length),
+          risks.join(', '), mark(item.controlsTruncated)];
+      })),
+    ...table(['Route', 'Control key', 'Role', 'Risk hint', 'Evidence IDs'],
+      controlRoutes.flatMap((item) => rows(item.controls, 12).map((lead) => [
+        route(item.key), /^[a-f0-9]{20}$/.test(lead.key ?? '') ? lead.key : '[invalid key]',
+        choice(lead.role, ROLE), choice(lead.riskHint, RISK),
+        list(rows(lead.evidenceIds, 3).map(record), 3),
+      ]))),
+    '## Evidence and review', '',
+    ...table(['Evidence class', 'Recorded', 'Linked to cases', 'Unlinked'], [
+      ['UI observations', String(observations.length), String(count(audit.linkedObservations)), String(count(audit.unlinkedObservations))],
+      ['Interactions', String(interactions.length), String(count(audit.linkedInteractions)), String(count(audit.unlinkedInteractions))],
+    ]),
+    ...table(['Artifact status', 'Count'], Object.keys(artifactStatus).sort()
+      .map((status) => [source(status), String(count(artifactStatus[status]))])),
+    ...table(['Reference audit', 'Missing IDs'], [
+      'missingCaseEvidence', 'incompleteObservationCaptures', 'missingInteractionReceipts',
+      'missingArtifactRecords', 'missingClaimRecords',
+    ].map((kind) => [kind, String(rows(audit.evidenceReferences?.[kind], 6000).length)])),
+    ...table(['Claim standing', 'Count'], ['active', 'candidate', 'disputed', 'withdrawn']
+      .map((standing) => [standing, String(count(inventory.claimStanding?.[standing]))])),
+    ...table(['Reviewer decision', 'Count'], [
+      ['Accepted by quest-reviewer', String(count(claimAudit.activeByReviewer))],
+      ['Declined', String(count(claimAudit.declined))],
+      ['Inconclusive', String(count(claimAudit.inconclusive))],
+      ['Candidates remaining in export', String(count(claimAudit.candidatesRemaining))],
+    ]),
+    ...table(['Reviewed claim', 'Standing', 'Evidence refs', 'Recorded reviewer events'],
+      claims.filter((item) => item.activeByReviewer || rows(item.reviewerEvents, 20).length)
+        .slice(0, 100).map((item) => [record(item.id), source(item.standing),
+          String(rows(item.evidenceRefs, 1000).length), String(rows(item.reviewerEvents, 20).length)])),
+    ...table(['Decision', 'Claim', 'Outcome', 'Evidence verified', 'Evidence refs', 'Verification issue'],
+      rows(data.reviewDecisions, 100).map((item) => [record(item.id), record(item.subject),
+        source(item.outcome), mark(item.evidenceVerified), String(rows(item.evidenceRefs, 1000).length),
+        source(item.verificationIssue ?? 'none')])),
+    'A candidate is not an accepted map fact. An accepted observed claim does not reconcile a coverage case or prove server effects.', '',
+    '## Evidence-reached graph', '',
+    ...table(['Definition kind', 'Count'], ['features', 'screens', 'states', 'actions']
+      .map((kind) => [kind, String(rows(data.definitions?.[kind], 1000).length)])),
+    ...table(['Relation', 'Count'], ['instanceOf', 'hasScreen', 'offers', 'leadsTo']
+      .map((kind) => [kind, String(rows(data.graph?.[kind], 6000).length)])),
+    ...table(['Relation', 'From', 'To', 'Cause'], ['instanceOf', 'hasScreen', 'offers', 'leadsTo']
+      .flatMap((kind) => rows(data.graph?.[kind], 200).map((edge) => [kind,
+        record(edge.in), record(edge.out), edge.cause ? record(edge.cause) : '—']))),
+    'The graph is limited to definitions reached by this scope’s case and claim evidence; it is not a full source-code or API graph. Each relation above is an exported record, not an inferred workflow effect.', '',
+    '## Open questions and transport evidence', '',
+    ...table(['Gap kind', 'Record ID'], rows(gap.sample, 20)
+      .map((item) => [source(item.kind), record(item.id)])),
+    ...table(['Proxy audit', 'Value'], [
+      ['Status', source(network.status ?? 'unknown')],
+      ['Verified metadata artifacts', String(count(network.verifiedArtifacts))],
+      ['Browser identity correlation', 'not established'],
+    ]),
+    'Guest and other roles, populated account states, durable outcomes, application submission, enrollment, uploads, external sharing and payment completion require separate evidence. Proxy metadata cannot establish UI behavior or account identity.', '',
+    '## Provenance', '',
+    `The source is the private \`quest.black-box.handoff.v1\` JSON for \`${data.domain}\`. Its fingerprint was verified before rendering. Artifact SHA counts and missing-reference findings are included above; inspect the private capture files and independently compare an external coverage inventory before accepting broader claims.`, '',
+  ];
+  return lines.join('\n');
+}
+
+async function main() {
+  if (process.argv.length !== 6 || process.argv[2] !== '--handoff' ||
+      process.argv[4] !== '--out') {
+    throw new Error('Usage: node map-report.mjs --handoff /private/handoff.json --out /private/map.md');
+  }
+  const input = await readFile(process.argv[3]);
+  if (input.length > MAX_INPUT) throw new Error('Handoff exceeds the report input limit');
+  const report = renderMapReport(JSON.parse(input.toString('utf8')));
+  const destination = path.resolve(process.argv[5]);
+  await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+  await writeFile(destination, report, { mode: 0o600 });
+  process.stdout.write(JSON.stringify({ destination, bytes: Buffer.byteLength(report),
+    format: 'quest.black-box.map-report.v1' }) + '\n');
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => { process.stderr.write(`Quest map report: ${error.message}\n`); process.exitCode = 1; });
+}
