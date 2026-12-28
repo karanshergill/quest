@@ -73,7 +73,7 @@ export async function readScopedControlFrontier(operator, domain, { maxControls 
   const [observationRows, interactionRows] = await sql(config, [
     `SELECT id, source_id, address_shown FROM ui_observation WHERE context = ${context} ORDER BY observed_at DESC LIMIT 201`,
     `SELECT id, source_id, before, after FROM interaction_occurrence WHERE context = ${context} ORDER BY observed_at DESC LIMIT 201`,
-  ].join(';\\n') + ';');
+  ].join(';\n') + ';');
   const bounded = boundRecentEvidence(observationRows, interactionRows);
   const { observations, interactions, sourceTruncated } = bounded;
   const scopedObservations = observations.filter((row) => matchingOrigin(row.address_shown, parsed.origin));
