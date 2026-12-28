@@ -66,7 +66,7 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
     assert.equal(result.audit.unlinkedInteractions, 1);
     assert.equal(result.claims[0].standing, 'candidate');
     assert.deepEqual(result.artifacts.map((item) => item.status), ['verified', 'verified']);
-    assert.equal(result.audit.independentReview, 'no accepted reviewer claim recorded');
+    assert.equal(result.audit.independentReview, 'no recorded claim review');
     assert.equal(result.audit.claimReview.activeByReviewer, 0);
     assert.equal(result.audit.evidenceReferencesComplete, false);
     assert.deepEqual(result.audit.evidenceReferences, {
@@ -95,8 +95,20 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
       ambiguousInteractions: [], failures: { count: 0, sample: [] },
       observationsScanned: 1, observationsVerified: 1,
       unparsedCaptureCount: 0, parsingIncomplete: false, truncated: false };
+    rows.reviewDecisions = [{ id: 'quest_review_decision:review_fixture',
+      application: 'application:fixture', scope: 'mapping_scope:disc_fixture',
+      context: 'observation_context:disc_fixture', subject: 'claim:map_presence',
+      outcome: 'inconclusive', reason: 'Could not verify secret@example.com from this capture.',
+      evidence_refs: ['ui_observation:map_first'], evidence_verified: false,
+      verification_issue: 'structural_review_incomplete',
+      review_job_id: 'quest_review_fixture', reviewer: 'quest-reviewer',
+      recorded_at: '2026-12-29T11:00:00.000Z' }];
     const reviewed = await assembleHandoff(data);
-    assert.equal(reviewed.audit.independentReview, 'partial recorded claim acceptance');
+    assert.equal(reviewed.audit.independentReview, 'partial recorded claim review');
+    assert.equal(reviewed.audit.claimReview.inconclusive, 1);
+    assert.equal(reviewed.reviewDecisions[0].reason,
+      'Could not verify [email] from this capture.');
+    assert.deepEqual(reviewed.audit.claimReview.missingDecisionEvidence, []);
     assert.equal(reviewed.audit.claimReview.activeByReviewer, 1);
     assert.equal(reviewed.audit.claimReview.recordedReviewerEvents, 1);
     assert.equal(reviewed.claims[0].reviewerEvents[0].reason,
@@ -106,6 +118,7 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
     assert.equal(JSON.stringify(reviewed).includes('secret@example.com'), false);
     rows.claims[0].standing = 'candidate';
     delete rows.claims[0].history;
+    delete rows.reviewDecisions;
     delete inventory.frontier.controls;
     rows.captures.push({ id: 'captured_in:map_missing', in: 'interaction_occurrence:map_action',
       out: 'artifact:map_missing', position: 1 });
