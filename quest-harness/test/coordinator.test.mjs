@@ -90,7 +90,12 @@ test('main Pi coordinator chooses and delegates two distinct slices from scope i
     { key: '/home?tab=contracts', sourceId: 'old-home-capture' },
   ] }, unlinkedInteractions: { sample: [
     { beforeKey: '/home?tab=contracts', afterKey: '/home?tab=contracts', sourceId: 'old-home-action' },
-  ] } };
+  ] }, controls: { routes: [
+    { key: '/home?tab=contracts', controls: [{ key: 'filter1', role: 'button',
+      label: 'Filter', disabled: false, riskHint: 'unknown_effect',
+      evidenceIds: ['ui_observation:map_fixture'] }] },
+  ], ambiguousInteractions: [{ routeKey: '/home?tab=contracts',
+    evidenceId: 'interaction_occurrence:map_fixture', action: 'click', snapshotChanged: true }] } };
   let inspections = 0;
   const inspection = defineExtension({ name: 'fixture-scope-inspection', tools: [defineTool({
     name: 'inspect_mapping_scope', description: 'Fixture inventory', parameters: obj({}),
@@ -148,9 +153,13 @@ test('main Pi coordinator chooses and delegates two distinct slices from scope i
       { jobId: 'fixture_goal.home-1', caseIds: ['home.route'], focusStates: [{
         ...frontier.states[0], unlinkedObservationSourceIds: ['old-home-capture'],
         unlinkedInteractionSourceIds: ['old-home-action'],
+        controlLeads: frontier.controls.routes[0].controls,
+        ambiguousActions: [{ evidenceId: 'interaction_occurrence:map_fixture',
+          action: 'click', snapshotChanged: true }],
       }] },
       { jobId: 'fixture_goal.explore-1', caseIds: ['explore.route'], focusStates: [{
         ...frontier.states[1], unlinkedObservationSourceIds: [], unlinkedInteractionSourceIds: [],
+        controlLeads: [], ambiguousActions: [],
       }] },
     ]);
     const children = delegations.map((item) => item.mapperConversationId);
