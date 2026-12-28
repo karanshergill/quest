@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { assembleHandoff, artifactManifest } from '../export-handoff.mjs';
+
+const sha = (value) => createHash('sha256').update(value).digest('hex');
+
+test('handoff export binds cases, observations, claims, and verified artifacts without page content', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'quest-handoff-'));
+  try {
+    const job = path.join(root, 'job-abcd');
+    await mkdir(job);
+    const screenshot = path.join(job, 'first.png');
+    const snapshot = path.join(job, 'first.snapshot.txt');
+    const imageBytes = Buffer.from('private screenshot bytes');
+    const treeBytes = Buffer.from('private accessibility tree and secret@example.com');
+    await writeFile(screenshot, imageBytes);
+    await writeFile(snapshot, treeBytes);
+    const rows = {
+      cases: [{ id: 'coverage_case:disc_entry', source_id: 'entry', area: 'profile',
+        label: 'Location for secret@example.com', context: 'Unknown browser identity',
+        status: 'observed_unmapped', observed_context: 'observation_context:disc_fixture',
+        evidence_refs: ['ui_observation:map_first'], map_records: [] }],
+      observations: [
+        { id: 'ui_observation:map_first', source_id: 'job/first',
+          address_shown: 'https://fixture.example/profile?tab=location&search=secret@example.com',
+          observed_at: '2026-01-01T00:00:00Z' },
+        { id: 'ui_observation:map_second', source_id: 'job/second',
+          address_shown: 'https://fixture.example/learn/sensitive-person?token=hidden',
+          observed_at: '2026-01-01T00:01:00Z' },
+      ],
+      interactions: [{ id: 'interaction_occurrence:map_action', source_id: 'job/open',
+        summary: 'Open details', before: 'ui_observation:map_first', after: 'ui_observation:map_second',
+        observed_at: '2026-01-01T00:00:30Z' }],
+      captures: [
+        { id: 'captured_in:map_first_image', in: 'ui_observation:map_first', out: 'artifact:map_image', position: 'screenshot' },
+        { id: 'captured_in:map_first_tree', in: 'ui_observation:map_first', out: 'artifact:map_tree', position: 'accessibility snapshot' },
+      ],
+      artifacts: [
+        { id: 'artifact:map_image', application: 'application:fixture', reference: screenshot, sha256: sha(imageBytes) },
+        { id: 'artifact:map_tree', application: 'application:fixture', reference: snapshot, sha256: sha(treeBytes) },
+      ],
+      supports: [{ in: 'claim:map_presence', out: 'ui_observation:map_first' }],
+      claims: [{ id: 'claim:map_presence', application: 'application:fixture',
+        standing: 'candidate', basis: 'observed', source: 'app_explorer' }],
+      covers: [{ id: 'covers:map_state', in: 'claim:map_presence', out: 'ui_state:map_first', values: ['existence'] }],
+      features: [], screens: [{ id: 'screen:disc_entry', slug: 'entry', name: 'Entry' }],
+      states: [{ id: 'ui_state:map_first', parent: 'screen:disc_entry', slug: 'location', name: 'Location' }],
+      actions: [], hasScreen: [], offers: [], leadsTo: [],
+    };
+    const inventory = { counts: { observed_unmapped: 1 }, coverage: { ready: false },
+      checkMap: { number: 0 }, gaps: { number: 3 }, claimStanding: { candidate: 1 },
+      frontier: { stateCount: 2 } };
+    const data = { origin: 'https://fixture.example', evidenceRoot: root,
+      plan: { applicationId: 'fixture', environmentId: 'fixture', contextId: 'disc_fixture', scopeId: 'disc_fixture' },
+      inventory, rows };
+    const result = await assembleHandoff(data);
+    assert.equal(result.inventory.total, 1);
+    assert.equal(result.inventory.cases[0].label, 'Location for [email]');
+    assert.equal(result.observations[0].routeKey, '/profile?tab=location');
+    assert.match(result.observations[1].routeKey, /^\/learn\/:path_[a-f0-9]{10}$/);
+    assert.equal(result.audit.unlinkedObservations, 1);
+    assert.equal(result.audit.unlinkedInteractions, 1);
+    assert.equal(result.claims[0].standing, 'candidate');
+    assert.deepEqual(result.artifacts.map((item) => item.status), ['verified', 'verified']);
+    assert.equal(result.audit.independentReview, 'not performed');
+    assert.equal((await assembleHandoff(data)).fingerprintSha256, result.fingerprintSha256);
+    const encoded = JSON.stringify(result);
+    assert.equal(encoded.includes('secret@example.com'), false);
+    assert.equal(encoded.includes('sensitive-person'), false);
+    assert.equal(encoded.includes('private screenshot bytes'), false);
+    await writeFile(screenshot, 'changed bytes');
+    const changed = await artifactManifest(rows.artifacts, rows.captures, root);
+    assert.equal(changed.find((item) => item.id === 'artifact:map_image').status, 'hash_mismatch');
+    rows.artifacts[0].sha256 = null;
+    const missingDigest = await artifactManifest(rows.artifacts, rows.captures, root);
+    assert.equal(missingDigest.find((item) => item.id === 'artifact:map_image').status, 'missing_digest');
+    rows.artifacts[0].reference = '/etc/passwd';
+    const outside = await artifactManifest(rows.artifacts, rows.captures, root);
+    assert.equal(outside.find((item) => item.id === 'artifact:map_image').status,
+      'outside_root_or_unsafe_path');
+    assert.equal(outside.find((item) => item.id === 'artifact:map_image').relativePath, null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
