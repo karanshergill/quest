@@ -22,6 +22,15 @@ function fixture() {
       frontier: { controls: { status: 'verified_leads', routeCount: 1,
         observationsScanned: 2, observationsVerified: 2,
         ambiguousInteractionCount: 1, unparsedCaptureCount: 0, truncated: true,
+        sourceTruncated: true, sourceWindow: { observationLimit: 160,
+          observationsOmittedAtLeast: 18, interactionLimit: 160,
+          interactionsOmittedAtLeast: 0 }, newerEvidenceDeferred: null,
+        observedStateCount: 2, unrepresentedObservedStates: { count: 1,
+          sample: ['/profile?tab=resume'], more: false },
+        outOfWindowInteractionCount: 1, outOfWindowInteractions: { count: 1,
+          sample: [{ evidenceId: 'interaction_occurrence:open',
+            endpointEvidenceIds: ['ui_observation:old'],
+            reason: 'endpoint_outside_verified_window' }] },
         failures: { count: 0 }, routes: [{ key: '/home', controlCount: 14,
           controlsTruncated: true, controls: [{ key: 'a'.repeat(20),
             role: 'button', label: 'Private person secret@example.com',
@@ -58,6 +67,11 @@ test('human report traces scoped cases and leads without private labels or raw c
   assert.match(report, /\/profile\?tab=resume/);
   assert.match(report, /unknown_effect/);
   assert.match(report, /Frontier truncated: yes/);
+  assert.match(report, /Observations omitted at least \\| 18/);
+  assert.match(report, /Observed states absent from verified control leads \\| 1/);
+  assert.match(report, /Receipts with endpoints outside the verified window \\| 1/);
+  assert.match(report, /interaction_occurrence:open \\| ui_observation:old/);
+  assert.match(report, /not applicable to live inventory/);
   assert.match(report, /inconclusive/);
   assert.match(report, /coverage is not asserted/i);
   assert.doesNotMatch(report, /secret@example\.com|Private person|private-person\.snapshot/);
