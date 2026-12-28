@@ -19,7 +19,8 @@ test('root delegates only the inspected verified page to an isolated mapper', as
     riskHint: 'unknown_effect', evidenceIds: ['ui_observation:map_fixture'],
     captureSourceIds: ['job/first'] };
   const page = { status: 'verified_leads', domain: 'fixture.example', routeKey: '/explore',
-    pageToken: 'bound-token', nextCursor: 'next-token', controlCount: 27,
+    pageToken: 'bound-token', nextCursor: 'next-token',
+    snapshotCutoff: '2026-01-01T00:00:00.000Z', controlCount: 27,
     returned: 1, controls: [lead], ambiguousActions: [],
     verification: { observationsVerified: 2, failures: 0 } };
   const inventory = { cases: [], frontier: { states: [{ key: '/explore',
