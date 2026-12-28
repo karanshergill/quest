@@ -73,7 +73,7 @@ export async function readScopedControlFrontier(operator, domain, { maxControls 
   const context = checked(`observation_context:${plan.contextId}`);
   if (snapshotCutoff !== null &&
       (typeof snapshotCutoff !== 'string' ||
-       !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/.test(snapshotCutoff) ||
+       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(snapshotCutoff) ||
        !Number.isFinite(Date.parse(snapshotCutoff)) ||
        new Date(snapshotCutoff).toISOString() !== snapshotCutoff ||
        Date.parse(snapshotCutoff) > Date.now() + 60_000)) {
