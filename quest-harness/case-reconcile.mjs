@@ -146,15 +146,23 @@ export async function reconcilePresenceCase(raw, args, options = {}) {
   const batch = [
     'BEGIN',
     'UPDATE ONLY ' + app + ' SET turn += 1 RETURN NONE',
-    'LET $case = SELECT id, status, scope, observed_context, evidence_refs, map_records FROM ' + review.caseId,
-    'LET $claim = SELECT id, standing, history FROM ' + review.claimId,
+    'LET $case = SELECT id, application, scope, source_id, status, observed_context, evidence_refs, map_records FROM ' + review.caseId,
+    'LET $claim = SELECT id, application, basis, source, standing, missing, history FROM ' + review.claimId,
     'LET $support = SELECT in, out FROM supported_by WHERE in = ' + review.claimId,
     'LET $covers = SELECT out FROM covers WHERE in = ' + review.claimId,
-    'IF $case.len() != 1 OR $case[0].status != "observed_unmapped" OR $case[0].scope != ' + scope +
+    'LET $actions = SELECT id FROM interaction_occurrence WHERE before = ' + review.evidenceIds[0] + ' OR after = ' + review.evidenceIds[0],
+    'IF $case.len() != 1 OR $case[0].application != ' + app +
+      ' OR $case[0].source_id != ' + q(args.caseSourceId) +
+      ' OR $case[0].status != "observed_unmapped" OR $case[0].scope != ' + scope +
       ' OR $case[0].observed_context != ' + context + ' OR $case[0].evidence_refs != [' +
       review.evidenceIds.join(',') + '] OR $case[0].map_records.len() != 0 { THROW "Case changed during review" }',
-    'IF $claim.len() != 1 OR $claim[0].standing != "active" OR array::last($claim[0].history).by.name != "quest-reviewer" { THROW "Claim changed during review" }',
+    'IF $claim.len() != 1 OR $claim[0].application != ' + app +
+      ' OR $claim[0].basis != "observed" OR $claim[0].source != "app_explorer" OR $claim[0].missing != NONE' +
+      ' OR $claim[0].standing != "active" OR array::last($claim[0].history).to != "active"' +
+      ' OR array::last($claim[0].history).by.source != "app_explorer"' +
+      ' OR array::last($claim[0].history).by.name != "quest-reviewer" { THROW "Claim changed during review" }',
     'IF $support.len() != 1 OR $support[0].out != ' + review.evidenceIds[0] +
+      ' OR $actions.len() != 0' +
       ' OR $covers.len() != 2 OR array::sort($covers.map(|$x| $x.out)) != [' +
       map.join(',') + '] { THROW "Claim support or covers changed" }',
     'UPDATE ONLY ' + review.caseId + ' SET status = "reconciled", map_records = [' +
