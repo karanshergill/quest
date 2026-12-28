@@ -110,9 +110,12 @@ are reported separately from accepted claims.
 When a route has more than the inventory's first twelve controls, the root
 uses `inspect_control_page` with `pageToken: "start"`, follows the returned
 `nextCursor`, and delegates a bounded page with `delegate_control_page`.
-Each cursor is bound to that route and the fingerprints of verified control
-and evidence IDs. New captures invalidate an old cursor so the root restarts
-rather than silently skipping controls. A page carries capture source IDs
+Each cursor is bound to that route, its scope, a frozen evidence cutoff,
+and the fingerprints of verified control and evidence IDs. Captures after the
+cutoff are flagged as deferred while the root finishes the bounded page
+sequence; it then starts a fresh snapshot if needed. A change within the
+frozen evidence still invalidates the cursor instead of silently skipping
+controls. A page carries capture source IDs
 and receipt-linked ambiguous actions; it does not assert that a control was
 exercised merely because its label matches an action. The root can only choose
 routes already observed in its scoped inventory. Per-capture parsing limits,
