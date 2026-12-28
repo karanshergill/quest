@@ -37,7 +37,7 @@ function token(domain, routeKey, afterKey, fingerprint, scopeId, snapshotCutoff)
  */
 export async function readVerifiedControlPage({
   operator, domain, routeKey, pageToken = 'start',
-  readFrontier = readScopedControlFrontier, now = () => new Date().toISOString(),
+  readFrontier = readScopedControlFrontier, now = () => new Date(Date.now() - 1).toISOString(),
 }) {
   if (!operator || typeof domain !== 'string' || typeof routeKey !== 'string' ||
       !routeKey.startsWith('/') || routeKey.startsWith('//') || routeKey.length > 200) {
