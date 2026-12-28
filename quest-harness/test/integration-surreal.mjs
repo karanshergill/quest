@@ -176,14 +176,22 @@ try {
   assert.equal(transition.standing, 'candidate');
   assert.equal(transition.checkMap, 0);
   assert.equal(transition.interaction, repeatedTransition.interaction);
-  const [interactions, navigation, transitionClaims] = await query(base, [
+  const [interactions, navigation, transitionClaims, receiptArtifacts] = await query(base, [
     "SELECT id FROM interaction_occurrence WHERE source_id = 'fixture-job/open-detail'",
     'SELECT id, cause FROM ' + transition.leadsTo,
     'SELECT id, standing FROM ' + transition.claim,
+    'SELECT id, sha256 FROM ' + transition.receiptArtifact,
   ].join(';\n') + ';');
   assert.equal(interactions.length, 1);
   assert.equal(navigation.length, 1);
   assert.equal(transitionClaims[0].standing, 'candidate');
+  assert.equal(receiptArtifacts[0].sha256, transitionArgs.interactionReceiptSha256);
+  // A verified replay can backfill a legacy receipt without a stored digest.
+  await query(base, `UPDATE ONLY ${transition.receiptArtifact} SET sha256 = NONE;`);
+  await recordMapUiTransition(config, transitionArgs);
+  const [backfilledReceipt] = await query(base,
+    `SELECT sha256 FROM ${transition.receiptArtifact};`);
+  assert.equal(backfilledReceipt[0].sha256, transitionArgs.interactionReceiptSha256);
   const caseProgress = await recordMapCaseProgress(config, {
     caseSourceId: 'fixture.view1', evidenceIds: [first.observation, transition.interaction],
   });
