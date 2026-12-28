@@ -240,7 +240,7 @@ export async function caidoEvidenceAudit(artifacts, evidenceRoot, origin, config
           sha256: item.expectedSha256, requestId: metadata.caidoRequestId,
           observedAt: new Date(metadata.observedAt).toISOString(),
           method: metadata.method, responseStatus: metadata.status ?? null,
-          pathShape: /^\\/(?:\\:segment(?:\\/|$))*$/.test(metadata.pathShape) ?
+          pathShape: /^\/(?::segment(?:\/|$))*$/.test(metadata.pathShape) ?
             metadata.pathShape : null };
       } catch {
         status = 'invalid_or_changed_metadata';
