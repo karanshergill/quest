@@ -25,7 +25,7 @@ test('candidate navigation requires a matching, bracketing browser receipt', asy
     queries.push(options.body);
     const index = queries.length;
     let rows;
-    if (index === 1 || index === 5) {
+    if (index === 1 || index === 5 || index === 9) {
       rows = [
         [{ id: 'application:fixture' }],
         [{ id: 'observation_context:fixture', application: 'application:fixture' }],
@@ -38,7 +38,8 @@ test('candidate navigation requires a matching, bracketing browser receipt', asy
           address_shown: 'https://fixture.invalid/detail' }],
         [{ id: 'instance_of:before' }], [{ id: 'instance_of:after' }],
         [{ id: 'captured_in:before' }], [{ id: 'captured_in:after' }],
-        [], [], [], [],
+        [], [], index === 1 ? [] : [{ reference: file,
+          sha256: index === 9 ? 'f'.repeat(64) : hash(bytes) }], [],
       ];
     } else if (index === 2 || index === 6) rows = [[], [], []];
     else if (index === 3 || index === 7) rows = [[]];
@@ -66,12 +67,15 @@ test('candidate navigation requires a matching, bracketing browser receipt', asy
     assert.equal(first.checkMap, 0);
     assert.equal(first.leadsTo, second.leadsTo);
     assert.match(queries[2], /INSERT RELATION IGNORE INTO leads_to/);
+    assert.match(queries[2], new RegExp('sha256: "' + hash(bytes) + '"'));
+    assert.match(queries[2], /UPDATE ONLY artifact:map_.* SET sha256 =/);
     assert.doesNotMatch(queries[2], /standing_change/);
     await assert.rejects(
       recordMapUiTransition(config, { ...args, interactionReceiptSha256: '0'.repeat(64) }),
       /hash mismatch/,
     );
-    assert.equal(queries.length, 8);
+    await assert.rejects(recordMapUiTransition(config, args), /receipt artifact digest differs/);
+    assert.equal(queries.length, 9);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
