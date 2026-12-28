@@ -18,6 +18,21 @@ test('extracts interactive roles without arbitrary page text', () => {
   ]);
 });
 
+test('extracts indented Interceptor read tree refs without retaining their labels as IDs', () => {
+  const snapshot = JSON.stringify({
+    tree: 'main\n  complementary\n    section\n      navigation\n        [e1] link "Home"\n        [e2] link "Explore"\n      [e3] button "Filter"\n      [e4] button "Delete" disabled\n      [e5] textbox "Email secret@example.com"',
+    text: 'An account value that is not a control',
+  });
+  const parsed = controlsFromSnapshot(snapshot);
+  assert.deepEqual(parsed.controls.map((item) => [item.role, item.label, item.disabled]), [
+    ['link', 'Home', false], ['link', 'Explore', false],
+    ['button', 'Filter', false], ['button', 'Delete', true],
+    ['textbox', 'Email [email]', false],
+  ]);
+  assert.equal(JSON.stringify(parsed).includes('e1'), false);
+  assert.equal(JSON.stringify(parsed).includes('secret@example.com'), false);
+});
+
 test('verified same-route controls and actions remain leads, not safe or completed effects', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'quest-control-'));
   const jobId = 'quest_fixture.slice';
