@@ -15,14 +15,15 @@ function parseToken(token, domain, routeKey) {
   } catch { throw new Error('Invalid control page token'); }
   if (value?.v !== 1 || value.domain !== domain || value.routeKey !== routeKey ||
       !HEX.test(value.fingerprint ?? '') ||
+      !/^mapping_scope:[A-Za-z0-9_]+$/.test(value.scopeId ?? '') ||
       (value.afterKey !== '' && !KEY.test(value.afterKey ?? ''))) {
     throw new Error('Control page token belongs to another route or scope');
   }
   return value;
 }
 
-function token(domain, routeKey, afterKey, fingerprint) {
-  return Buffer.from(JSON.stringify({ v: 1, domain, routeKey, afterKey, fingerprint }))
+function token(domain, routeKey, afterKey, fingerprint, scopeId) {
+  return Buffer.from(JSON.stringify({ v: 1, domain, routeKey, afterKey, fingerprint, scopeId }))
     .toString('base64url');
 }
 
@@ -43,18 +44,25 @@ export async function readVerifiedControlPage({
   });
   const route = frontier.routes.find((item) => item.key === routeKey);
   if (!route) throw new Error('Route is absent from verified control captures');
-  if (!HEX.test(route.controlsFingerprint ?? '')) throw new Error('Control fingerprint is missing');
-  if (cursor.fingerprint && cursor.fingerprint !== route.controlsFingerprint) {
+  if (!HEX.test(route.controlsFingerprint ?? '') ||
+      !/^mapping_scope:[A-Za-z0-9_]+$/.test(frontier.scopeId ?? '')) {
+    throw new Error('Scoped control fingerprint is missing');
+  }
+  if (cursor.fingerprint && (cursor.fingerprint !== route.controlsFingerprint ||
+      cursor.scopeId !== frontier.scopeId)) {
     return { status: 'frontier_changed', domain, routeKey, restartCursor: 'start',
       controls: [], note: 'Verified capture set changed; restart this route page.' };
   }
   if (!route.cursorValid) throw new Error('Control cursor key was not in this verified route');
-  const current = token(domain, routeKey, cursor.afterKey, route.controlsFingerprint);
+  const current = token(domain, routeKey, cursor.afterKey,
+    route.controlsFingerprint, frontier.scopeId);
   const nextCursor = route.moreControlsAfter && route.controls.length
-    ? token(domain, routeKey, route.controls.at(-1).key, route.controlsFingerprint)
+    ? token(domain, routeKey, route.controls.at(-1).key,
+      route.controlsFingerprint, frontier.scopeId)
     : null;
   return {
-    status: 'verified_leads', domain, routeKey, pageToken: current, nextCursor,
+    status: 'verified_leads', domain, routeKey, scopeId: frontier.scopeId,
+    pageToken: current, nextCursor,
     controlCount: route.controlCount, returned: route.controls.length,
     controls: route.controls.map((item) => ({
       key: item.key, role: item.role, label: item.label,
