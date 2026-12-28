@@ -2710,3 +2710,7 @@ The six maps in these tests describe real behaviour. They were made from recorde
 | Moving a map | Export and import into another database, and the same questions again | Same records, same answers | yes |
 
 **Not tested:** other versions than 4.1.5, a server with distributed storage, programs in other languages than JavaScript, maps with more than 80,000 rows, and importers for your own sources. The maps above were written by programs made for these tests.
+
+## Coverage inventory extension
+
+application_mapping_coverage.surql defines coverage_case and fn::coverage_report. A case is a discovered surface or workflow branch in a specific context, outside the application fact/claim graph. Fields: application, scope, source_id, area, label, context, status, evidence, map_records, reason, reviewer, checked_at. The unique key is scope + source_id + context. Statuses and reconciliation rules are documented in application_mapping_coverage.md.

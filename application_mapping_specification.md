@@ -1045,3 +1045,7 @@ Actual application coverage can only be reported after application evidence has 
 ## Basis
 
 This document is a proposed design for a new database. Entity names, relationship names, and read-view names are design proposals, not claims about existing application integrations.
+
+## Independent coverage inventory
+
+Use the coverage_case denominator and fn::coverage_report described in application_mapping_coverage.md before treating a mapping run as complete. This inventory is captured independently of recorded features and roles and keeps unvisited and blocked contexts visible. fn::check_map and fn::list_mapping_gaps remain necessary but cannot detect a surface never entered into the map.
