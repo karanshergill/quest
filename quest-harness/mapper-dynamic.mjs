@@ -23,14 +23,15 @@ function toolsFrom(extensions) {
  * reads its own durable job document, so a restart rebuilds the same job bindings
  * without registering ephemeral extension names or sharing evidence directories.
  */
-export function createDynamicMapperExtension({ templateExtensions, buildExtensions }) {
+export function createDynamicMapperExtension({ templateExtensions, buildExtensions,
+  jobDoc = MapperJobDoc, extensionName = 'quest-mapper-dynamic' }) {
   if (!Array.isArray(templateExtensions) || !templateExtensions.length || typeof buildExtensions !== 'function') {
     throw new Error('Template mapper tools and a child extension factory are required');
   }
   const templates = toolsFrom(templateExtensions);
   const instances = new Map();
   async function toolFor(name, api, context) {
-    const state = await api.snapshot(MapperJobDoc, api.conversationId, context);
+    const state = await api.snapshot(jobDoc, api.conversationId, context);
     const job = state?.job;
     if (!job?.jobId || !job?.target || !Array.isArray(job.caseIds)) {
       throw new Error('Mapper child has no durable delegated job');
@@ -55,7 +56,7 @@ export function createDynamicMapperExtension({ templateExtensions, buildExtensio
     return tool;
   }
   return defineExtension({
-    name: 'quest-mapper-dynamic',
+    name: extensionName,
     tools: [...templates.values()].map((template) => defineTool({
       ...template,
       execute: async (args, api, context) =>
