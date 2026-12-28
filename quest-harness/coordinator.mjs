@@ -26,6 +26,8 @@ import { createDynamicMapperExtension, MapperJobDoc } from "./mapper-dynamic.mjs
 import { createBootstrapExtension, resolveDomainScope } from "./mapper-bootstrap.mjs";
 import { createClaimReviewerExtension } from "./mapper-review.mjs";
 import { createCaidoEvidenceExtension } from "./caido-phase.mjs";
+import { readVerifiedControlPage } from "./control-page.mjs";
+import { MAPPER_DEPTH_INSTRUCTIONS } from "./mapper-depth-policy.mjs";
 
 export const COORDINATOR_INSTRUCTIONS = `You are the Quest mapping coordinator.
 Delegate bounded mapping work with delegate_mapping. The mapper owns browsing, captures,
@@ -50,8 +52,14 @@ again and compare case status, evidence count, claim standing, distinct state co
 and unlinked evidence. Inspect the verified control frontier and ambiguous same-route
 actions too: route/tab case coverage does not exhaust the controls visible on a page.
 Choose focusKeys from observed states with unresolved control leads or ambiguous
-actions. These are leads, not proof of safe action or completed effect. Do not rely
-only on the mapper's prose.
+actions. These are leads, not proof of safe action or completed effect. When a route
+has moreControls, use inspect_control_page(domain, routeKey, pageToken='start'),
+then delegate_control_page with its exact pageToken and a unique sliceId. Follow
+nextCursor to later verified control pages, inspecting the scope after each slice.
+A changed fingerprint requires restarting that route's pages. Never call the first
+twelve controls complete; a receipt-attributed attemptedControlKey is evidence of
+an attempt only, while unattributed actions remain separate inconclusive leads.
+Do not rely only on the mapper's prose.
 The mapper owns browser discovery, actions, captures, and database enrichment. You have
 read-only scope inspection and delegation, not browser or map-write tools. Choose unique
 slice IDs. Do not repeat a no-progress slice merely to seek a different answer.
@@ -157,7 +165,8 @@ cases it registered from its own verified captures can progress in that job. Cas
 unvisited to observed_unmapped with typed evidence; it never reconciles the case or
 accepts candidate claims. Leave unobserved cases unvisited and report the difference.
 Report record IDs, evidence references, candidate versus active standing, unresolved cases,
-check_map, and the next safe slice. Do not place credentials or personal values in the report.`;
+check_map, and the next safe slice. Do not place credentials or personal values in the report.` +
+  '\n' + MAPPER_DEPTH_INSTRUCTIONS;
 
 function assistantText(entry) {
   const message = entry?.model?.[0];
@@ -350,6 +359,99 @@ export function createGoalCoordinatorExtension({
     },
   });
   return defineExtension({ name: 'quest-goal-coordinator', tools: [delegate] });
+}
+
+/** Root reads verified cursor pages and dispatches one bounded page to an isolated mapper. */
+export function createGoalControlCoordinatorExtension({
+  goal, inventoryReader, scopeForDomain, readPage, mapperExtension, mapperModel,
+  mapperInstructions = MAPPER_INSTRUCTIONS, mapperMaxTurns = 50,
+  maxPagesPerGoal = 80,
+}) {
+  if (typeof readPage !== 'function' || typeof inventoryReader !== 'function') {
+    throw new Error('A scoped control reader and inventory reader are required');
+  }
+  const checked = async (args) => {
+    if (!goal.domains.includes(args.domain)) throw new Error('Domain is outside the declared goal');
+    if (!args.routeKey.startsWith('/') || args.routeKey.startsWith('//') || args.routeKey.length > 200) {
+      throw new Error('Control route key is invalid');
+    }
+    const inventory = await inventoryReader(args.domain);
+    const state = (inventory.frontier?.states ?? []).find((item) => item.key === args.routeKey);
+    if (!state) throw new Error('Control route is absent from this domain evidence frontier');
+    const page = await readPage(args.domain, args.routeKey, args.pageToken);
+    return { inventory, state, page };
+  };
+  const inspect = defineTool({
+    name: 'inspect_control_page',
+    description: 'Read one bounded page of verified visible controls for an observed route. Start with pageToken=start, then use nextCursor. Read-only; controls are leads.',
+    parameters: obj({ domain: str({ minLength: 1 }), routeKey: str({ minLength: 1 }),
+      pageToken: str({ minLength: 1 }) }), replay: 'safe',
+    execute: async (args) => ({ output: [{ type: 'text',
+      text: JSON.stringify((await checked(args)).page) }] }),
+  });
+  const delegate = defineTool({
+    name: 'delegate_control_page',
+    description: 'Spawn an isolated mapper for one previously inspected verified control page. Use the exact pageToken returned by inspect_control_page.',
+    parameters: obj({ sliceId: str({ minLength: 1 }), domain: str({ minLength: 1 }),
+      routeKey: str({ minLength: 1 }), pageToken: str({ minLength: 1 }) }),
+    replay: 'safe',
+    execute: async (args, api, context) => {
+      if (!SLICE.test(args.sliceId)) throw new Error('sliceId must be a short stable slug');
+      const { state, page } = await checked(args);
+      if (page.status !== 'verified_leads' || !page.returned ||
+          page.pageToken !== args.pageToken) {
+        throw new Error('Inspect a current nonempty verified page before delegating it');
+      }
+      const entryRoute = state.entryRoute;
+      if (typeof entryRoute !== 'string' || !entryRoute.startsWith('/') ||
+          entryRoute.startsWith('//') || entryRoute.includes(':path_')) {
+        throw new Error('Control route has no safe entry route');
+      }
+      const scope = scopeForDomain ? await scopeForDomain(args.domain) : goal.scope;
+      if (!scope) throw new Error('Domain has no resolved mapping scope');
+      const jobId = `${goal.id}.${args.sliceId}`;
+      if (jobId.length > 95) throw new Error('Derived mapper job ID is too long');
+      const pageKey = 'controlpage:' + args.domain + ':' + args.routeKey + ':' +
+        createHash('sha256').update(args.pageToken).digest('hex').slice(0, 20);
+      const focusStates = [{
+        key: state.key, route: state.route, entryRoute, tab: state.tab,
+        observations: state.observations, linkedObservations: state.linkedObservations,
+        caseSourceIds: state.caseSourceIds,
+        unlinkedObservationSourceIds: [], unlinkedInteractionSourceIds: [],
+        controlLeads: page.controls, ambiguousActions: page.ambiguousActions,
+        controlPage: { pageToken: page.pageToken, nextCursor: page.nextCursor,
+          controlCount: page.controlCount, verification: page.verification },
+      }];
+      const job = { jobId, sliceId: args.sliceId, domain: args.domain,
+        target: `https://${args.domain}/`, scope, caseIds: [],
+        focusStates, mode: 'discover' };
+      await api.commit(async (tx) => {
+        const dispatch = await tx.doc(GoalDispatchDoc, api.conversationId);
+        if (dispatch.runId !== goal.id) { dispatch.runId = goal.id; dispatch.slices = {}; }
+        const previous = dispatch.slices[args.sliceId];
+        if (previous && previous.taskId !== api.taskId) {
+          throw new Error('sliceId was already delegated in this goal');
+        }
+        const priorPage = dispatch.slices[pageKey];
+        if (priorPage && priorPage.taskId !== api.taskId) {
+          throw new Error('This verified control page was already delegated in this goal');
+        }
+        const count = Object.keys(dispatch.slices).filter((key) => key.startsWith('controlpage:')).length;
+        if (!priorPage && count >= maxPagesPerGoal) {
+          throw new Error('Control page budget reached; report remaining verified pages');
+        }
+        dispatch.slices[args.sliceId] = { taskId: api.taskId, domain: args.domain,
+          focusKeys: [args.routeKey], jobId, pageKey };
+        dispatch.slices[pageKey] = { taskId: api.taskId, domain: args.domain, jobId };
+      }, context);
+      return dispatchMapper(job, api, context, {
+        mapperExtensions: [mapperExtension], mapperModel, mapperInstructions,
+        mapperMaxTurns, durableJob: true,
+      });
+    },
+  });
+  return defineExtension({ name: 'quest-goal-control-coordinator',
+    tools: [inspect, delegate] });
 }
 
 /** The coordinator can dispatch only case-linked candidates from a fresh scoped read. */
@@ -599,6 +701,10 @@ export async function runMappingGoal(config, {
     templateExtensions: await buildCaido(templateJob), buildExtensions: buildCaido,
     jobDoc: CaidoJobDoc, extensionName: 'quest-caido-dynamic',
   }) : null;
+  const controlPageReader = (domain, routeKey, pageToken) =>
+    readVerifiedControlPage({ operator: { surreal: config.surreal,
+      browser: { ...config.browser, evidenceRoot } },
+      domain, routeKey, pageToken });
   const inspection = createGoalInventoryExtension(scoped.domains, inventoryReader);
   const registry = createRegistry();
   registry.install(dynamic);
@@ -638,13 +744,20 @@ export async function runMappingGoal(config, {
       maxReviewsPerGoal: config.maxReviewsPerGoal ?? 12,
     });
     registry.install(coordinator);
+    const controlCoordinator = createGoalControlCoordinatorExtension({
+      goal, inventoryReader, scopeForDomain, readPage: controlPageReader,
+      mapperExtension: dynamic, mapperModel,
+      mapperMaxTurns: config.mapperMaxTurns ?? 50,
+      maxPagesPerGoal: config.maxControlPagesPerGoal ?? 80,
+    });
+    registry.install(controlCoordinator);
     registry.install(reviewerCoordinator);
     const proxyCoordinator = caidoDynamic ? createGoalCaidoCoordinatorExtension({
       goal, inventoryReader, scopeForDomain, caidoExtension: caidoDynamic,
       caidoModel: mapperModel, caidoMaxTurns: config.caidoMaxTurns ?? 4,
     }) : null;
     if (proxyCoordinator) registry.install(proxyCoordinator);
-    const rootExtensions = [inspection, coordinator, reviewerCoordinator,
+    const rootExtensions = [inspection, coordinator, controlCoordinator, reviewerCoordinator,
       ...(proxyCoordinator ? [proxyCoordinator] : [])];
     const rootInstructions = GOAL_COORDINATOR_INSTRUCTIONS +
       (proxyCoordinator ? `\nAn optional local Caido proxy is configured. After the domain scope
