@@ -49,6 +49,19 @@ function digest(artifact, link) {
   return stored ?? linked ?? null;
 }
 
+/** Keep the newest bounded evidence while making omitted history explicit. */
+export function boundRecentEvidence(observations, interactions, limit = 200) {
+  if (!Array.isArray(observations) || !Array.isArray(interactions) ||
+      !Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    throw new Error('Scoped control evidence rows are malformed');
+  }
+  return { observations: observations.slice(0, limit),
+    interactions: interactions.slice(0, limit),
+    sourceTruncated: observations.length > limit || interactions.length > limit,
+    omittedAtLeast: { observations: Math.max(0, observations.length - limit),
+      interactions: Math.max(0, interactions.length - limit) } };
+}
+
 /** Read-only adapter; the verifier refuses missing and conflicting digest inputs. */
 export async function readScopedControlFrontier(operator, domain, { maxControls = 250, controlAfterKey = '' } = {}) {
   const parsed = normalizeDomain(domain);
@@ -57,12 +70,12 @@ export async function readScopedControlFrontier(operator, domain, { maxControls 
   const plan = await resolveDomainScope({ ...config, allowedOrigins: [parsed.origin] }, parsed.hostname);
   if (plan.bootstrapNeeded) throw new Error('No autonomous scope exists for this domain');
   const context = checked(`observation_context:${plan.contextId}`);
-  const [observations, interactions] = await sql(config, [
+  const [observationRows, interactionRows] = await sql(config, [
     `SELECT id, source_id, address_shown FROM ui_observation WHERE context = ${context} ORDER BY observed_at DESC LIMIT 201`,
     `SELECT id, source_id, before, after FROM interaction_occurrence WHERE context = ${context} ORDER BY observed_at DESC LIMIT 201`,
-  ].join(';\n') + ';');
-  if (!Array.isArray(observations) || !Array.isArray(interactions) ||
-      observations.length > 200 || interactions.length > 200) throw new Error('Control frontier exceeds 200 evidence rows');
+  ].join(';\\n') + ';');
+  const bounded = boundRecentEvidence(observationRows, interactionRows);
+  const { observations, interactions, sourceTruncated } = bounded;
   const scopedObservations = observations.filter((row) => matchingOrigin(row.address_shown, parsed.origin));
   const observationIds = new Set(scopedObservations.map((row) => checked(row.id)));
   const scopedInteractions = interactions.filter((row) =>
@@ -105,7 +118,10 @@ export async function readScopedControlFrontier(operator, domain, { maxControls 
     observations: observationInputs, interactions: interactionInputs,
     maxControls, controlAfterKey });
   return { ...frontier, scopeId: `mapping_scope:${plan.scopeId}`,
-    contextId: `observation_context:${plan.contextId}` };
+    contextId: `observation_context:${plan.contextId}`,
+    scanTruncated: sourceTruncated || frontier.scanTruncated,
+    truncated: sourceTruncated || frontier.truncated,
+    sourceTruncated, omittedAtLeast: bounded.omittedAtLeast };
 }
 
 async function main() {
