@@ -42,14 +42,14 @@ function roleOf(node) {
 }
 
 /** Extract only interactive accessibility roles, never arbitrary page text. */
-export function controlsFromSnapshot(snapshot, limit = 300) {
+export function controlsFromSnapshot(snapshot, limit = 300, { includeRefs = false } = {}) {
   let value;
   try { value = JSON.parse(snapshot); } catch { value = snapshot; }
   const controls = [];
   function add(role, name, disabled = false, ref = null) {
     if (!ROLES.has(role) || controls.length >= limit) return;
     controls.push({ role, label: safeLabel(name) || '[unlabelled]',
-      disabled: Boolean(disabled), ...(ref ? { ref } : {}) });
+      disabled: Boolean(disabled), ...(includeRefs && ref ? { ref } : {}) });
   }
   function lines(text) {
     for (const line of text.split('\n')) {
@@ -145,7 +145,7 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
           manifest.screenshotSha256 !== row.screenshotSha256 ||
           manifest.snapshotSha256 !== row.snapshotSha256) throw new Error('manifest_mismatch');
       const key = routeKey(row.url, origin);
-      const parsed = controlsFromSnapshot(tree.bytes.toString('utf8'));
+      const parsed = controlsFromSnapshot(tree.bytes.toString('utf8'), 300, { includeRefs: true });
       const occurrence = new Map();
       const refToKey = new Map();
       const controls = parsed.controls.map((control) => {
