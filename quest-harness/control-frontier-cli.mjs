@@ -96,9 +96,9 @@ export async function readScopedControlFrontier(operator, domain, { maxControls 
   }
   const statements = scopedEvidenceStatements(context, snapshotCutoff);
   const [observationRows, interactionRows] = await sql(config,
-    statements.selected.join(';\\n') + ';');
+    statements.selected.join(';\n') + ';');
   const deferred = statements.deferred
-    ? await sql(config, statements.deferred.join(';\\n') + ';')
+    ? await sql(config, statements.deferred.join(';\n') + ';')
     : [[], []];
   const newerEvidenceDeferred = deferred.some((rows) => Array.isArray(rows) && rows.length > 0);
   const bounded = boundRecentEvidence(observationRows, interactionRows);
