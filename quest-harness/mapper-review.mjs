@@ -439,7 +439,7 @@ export async function recordReviewDecision(rawConfig, args) {
       id(decision.scope) !== scope || id(decision.context) !== context ||
       id(decision.subject) !== args.claimId || decision.outcome !== args.outcome ||
       decision.reason !== reason || decision.evidence_verified !== evidenceVerified ||
-      decision.verification_issue !== verificationIssue ||
+      (decision.verification_issue ?? null) !== verificationIssue ||
       decision.review_job_id !== config.reviewJobId || decision.reviewer !== 'quest-reviewer' ||
       sorted((decision.evidence_refs ?? []).map(id)).join(',') !== evidenceIds.join(',')) {
     throw new Error('Review decision replay disagrees with the stored result');
