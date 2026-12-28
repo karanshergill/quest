@@ -51,6 +51,13 @@ function safeText(value, min, max) {
   return value.trim();
 }
 function sorted(values) { return [...values].sort(); }
+function redacted(value) {
+  return String(value ?? '')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+    .replace(/\b(?:\+?\d[\d ().-]{8,}\d)\b/g, '[phone]')
+    .replace(/\b(?:eyJ[A-Za-z0-9_-]+\.){2}[A-Za-z0-9_-]+\b/g, '[token]')
+    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[long value]').slice(0, 180);
+}
 
 /** Only a single recorded state presence can currently meet this narrow contract. */
 export async function inspectPresenceCase(raw, caseSourceId, {
@@ -74,7 +81,7 @@ export async function inspectPresenceCase(raw, caseSourceId, {
   if (evidence.length !== 1 || !OBS.test(evidence[0] ?? '')) {
     blockers.push('requires_exactly_one_ui_observation');
   }
-  if (blockers.length) return { caseId: id(item.id), caseSourceId, label: item.label,
+  if (blockers.length) return { caseId: id(item.id), caseSourceId, label: redacted(item.label),
     eligible: false, blockers, evidenceIds: evidence };
   const observationId = evidence[0];
   const [supports, interactions] = await sql(config, [
@@ -86,7 +93,7 @@ export async function inspectPresenceCase(raw, caseSourceId, {
   if (interactions.length) blockers.push('observation_has_action_ambiguity');
   const claimId = supports.length === 1 ? id(supports[0].in) : null;
   if (claimId && !CLAIM.test(claimId)) blockers.push('support_is_not_narrow_presence_claim');
-  if (blockers.length) return { caseId: id(item.id), caseSourceId, label: item.label,
+  if (blockers.length) return { caseId: id(item.id), caseSourceId, label: redacted(item.label),
     eligible: false, blockers, evidenceIds: evidence, claimId };
   const [claims, decisions] = await sql(config, [
     'SELECT id, application, basis, source, standing, history, missing FROM ' + claimId,
@@ -101,7 +108,7 @@ export async function inspectPresenceCase(raw, caseSourceId, {
     blockers.push('claim_not_independently_accepted');
   }
   if (decisions.length) blockers.push('claim_has_unresolved_review_decision');
-  if (blockers.length) return { caseId: id(item.id), caseSourceId, label: item.label,
+  if (blockers.length) return { caseId: id(item.id), caseSourceId, label: redacted(item.label),
     eligible: false, blockers, evidenceIds: evidence, claimId };
   let review;
   try { review = await inspectClaim(config, claimId); }
@@ -112,7 +119,7 @@ export async function inspectPresenceCase(raw, caseSourceId, {
         'instance_of,ui_state' || review.previews.length !== 1)) {
     blockers.push('accepted_claim_does_not_match_exact_case_presence');
   }
-  return { caseId: id(item.id), caseSourceId, label: item.label,
+  return { caseId: id(item.id), caseSourceId, label: redacted(item.label),
     eligible: !blockers.length, blockers, evidenceIds: evidence, claimId,
     mapRecords: review?.coveredIds ?? [],
     stateName: review?.definitions?.find((value) => value.id.startsWith('ui_state:'))?.name ?? null,
