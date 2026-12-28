@@ -1,4 +1,5 @@
 import { readFile, mkdir } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,7 @@ import {
   AssistantEntry,
   configure,
   createRegistry,
+  defineDoc,
   defineExtension,
   defineTool,
   Harness,
@@ -19,6 +21,9 @@ import { createInterceptorBrowserExtension } from "./mapper-interceptor.mjs";
 import { createMapperExtension } from "./mapper-db.mjs";
 import { createTransitionExtension } from "./mapper-transition.mjs";
 import { createCaseProgressExtension } from "./mapper-case.mjs";
+import { createGoalInventoryExtension, readScopeInventory } from "./scope-inventory.mjs";
+import { createDynamicMapperExtension, MapperJobDoc } from "./mapper-dynamic.mjs";
+import { createBootstrapExtension, resolveDomainScope } from "./mapper-bootstrap.mjs";
 
 export const COORDINATOR_INSTRUCTIONS = `You are the Quest mapping coordinator.
 Delegate bounded mapping work with delegate_mapping. The mapper owns browsing, captures,
@@ -27,13 +32,39 @@ Read the mapper's report, distinguish candidate claims from active supported cla
 and report the exact unresolved cases, validation result, and next mapping slice.
 Do not call the same job twice to obtain a more favorable answer.`;
 
-export const MAPPER_INSTRUCTIONS = `You are the Quest mapper. Work only within the job's target,
-account context, and case queue. First call read_map_context for the job's scope and case
-queue, and use its existing states, claims, and gaps to choose the next bounded slice.
+export const GOAL_COORDINATOR_INSTRUCTIONS = `You are the main Quest application-map coordinator.
+You receive only exact in-scope domains. You own the plan.
+First call inspect_mapping_scope. If the inventory is absent, delegate a discovery slice
+with an empty case queue to bootstrap it from browser evidence, then inspect again.
+Otherwise choose bounded groups of cases from the current inventory and mapping gaps;
+call delegate_mapping for each group. After each mapper report, inspect_mapping_scope
+again and decide what to revisit, discover, or leave explicitly unresolved. Never rely
+only on the mapper's prose; compare case status, evidence count, claim standing and gaps.
+The mapper owns browser discovery, actions, captures, and database enrichment. You have
+read-only scope inspection and delegation, not browser or map-write tools. Choose unique
+slice IDs. Do not repeat a no-progress slice merely to seek a different answer.
+Continue across the reachable application, including branches absent from the old map.
+Stop when every reachable case was attempted, or when a specific identity, data state,
+side effect, or tool limitation prevents more evidence. A zero check_map result is
+integrity, not completeness; observed_unmapped and candidate claims remain unresolved.
+Report the inventory denominator, observed/reconciled/blocked/unvisited counts, evidence
+and claim standing, exact unresolved cases, and what a fresh reviewer can and cannot infer.`;
+
+export const MAPPER_INSTRUCTIONS = `You are the Quest mapper. Work only within the delegated
+domain, observation context, and case queue. For a map slice, first call read_map_context
+and use its existing states, claims, and gaps. For a discover slice in an empty scope,
+call list_scoped_pages to find in-scope entry candidates, observe a reachable entry page,
+then call bootstrap_domain_scope with
+that same-job captureSourceId. Register only cases actually seen in verified captures,
+then read_map_context. That discovery bootstrap is the sole exception to reading map
+context before browsing or writing; do not infer cases from the domain name alone.
+Use the delegated sliceId as a prefix for every new sourceId and interactionId so that
+another mapper child can use distinct evidence under this goal. If mode is discover and
+there is no inventory, bootstrap from actual browser evidence. Do not invent unseen cases.
 Treat raw definitions and candidate or withdrawn claims as unverified; only active
 supported definitions in the matching account context count as mapped knowledge.
 Definition standing alone does not prove a state in the current account context.
-Do not browse or write until that read succeeds. Use the browser tools to observe the live
+For a map slice, do not browse or write until that read succeeds. Use the browser tools to observe the live
 UI and save raw captures. Use list_scoped_links to discover visible navigation. Then use
 record_map_presence to link captures, observations, states, and candidate claims in
 SurrealDB. For an exercised UI action, capture a before observation, use interact_page,
@@ -41,8 +72,10 @@ capture an after observation, record both, and use record_map_ui_transition with
 verified receipt. The database tools check evidence bytes and mapping gaps. Never claim
 a workflow transition from presence alone, or a durable outcome or at_rest from a single
 capture. Do not invent unseen routes, roles, or populated states.
-For each inventoried case actually observed, call record_map_case_progress with that
-case's source ID and this job's recorded UI observation and interaction IDs. It moves
+For each delegated unvisited case actually observed, call record_map_case_progress with that
+case's source ID and this job's recorded UI observation and interaction IDs. A discovery
+slice has an empty delegated case queue; its newly registered cases stay unvisited until
+the coordinator delegates them in a subsequent map slice. Case progress moves
 unvisited to observed_unmapped with typed evidence; it never reconciles the case or
 accepts candidate claims. Leave unobserved cases unvisited and report the difference.
 Report record IDs, evidence references, candidate versus active standing, unresolved cases,
@@ -53,6 +86,51 @@ function assistantText(entry) {
   return message?.content
     ?.flatMap((part) => (part.type === "text" ? [part.text] : []))
     .join("") ?? "";
+}
+
+export const GoalRunDoc = defineDoc({
+  kind: 'quest.goal-run', version: 1, scope: 'conversation', history: 'latest',
+  fork: 'initial', checkpointWhen: () => false,
+  initial: () => ({ runId: null, domains: [], status: 'none' }),
+});
+
+export const GoalDispatchDoc = defineDoc({
+  kind: 'quest.goal-dispatch', version: 1, scope: 'conversation', history: 'latest',
+  fork: 'initial', checkpointWhen: () => false,
+  initial: () => ({ runId: null, slices: {} }),
+});
+
+async function dispatchMapper(job, api, context, {
+  mapperExtensions, mapperModel, mapperInstructions, mapperMaxTurns, durableJob = false,
+}) {
+  const childId = await api.commit(async (tx) => {
+    const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
+    if (existing) return existing.id;
+    const child = await tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } });
+    if (durableJob) (await tx.doc(MapperJobDoc, child.id)).job = job;
+    await configure(tx, child.id, {
+      model: mapperModel, extensions: mapperExtensions,
+      instructions: mapperInstructions, maxTurns: mapperMaxTurns,
+    });
+    return child.id;
+  }, context);
+  await api.details({ conversationId: childId }, context);
+  const child = await api.conversation(childId, context);
+  if (!child) throw new Error("Mapper child conversation was not found");
+  const settled = await (await child.submit({
+    type: "input", content: JSON.stringify(job), requestId: `quest-mapper:${api.taskId}`,
+  }, context)).wait(context);
+  let report = "";
+  if (settled.status === "done" && settled.type === "input" && settled.answer) {
+    const entry = await api.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
+    report = assistantText(entry);
+  }
+  return {
+    output: [{ type: "text", text: JSON.stringify({
+      jobId: job.jobId, sliceId: job.sliceId ?? null, mapperConversationId: childId,
+      status: settled.status, report,
+    }) }],
+  };
 }
 
 /**
@@ -78,49 +156,81 @@ export function createCoordinatorExtension({
       caseIds: arr(str({ minLength: 1 })),
     }),
     replay: "safe",
-    execute: async (job, api, context) => {
-      const childId = await api.commit(async (tx) => {
-        const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
-        if (existing) return existing.id;
-        const child = await tx.createConversation({
-          ownership: { kind: "task", taskId: api.taskId },
-        });
-        await configure(tx, child.id, {
-          model: mapperModel,
-          extensions: mapperExtensions,
-          instructions: mapperInstructions,
-          maxTurns: mapperMaxTurns,
-        });
-        return child.id;
-      }, context);
-      await api.details({ conversationId: childId }, context);
-      const child = await api.conversation(childId, context);
-      if (!child) throw new Error("Mapper child conversation was not found");
-      const request = {
-        type: "input",
-        content: JSON.stringify(job),
-        requestId: `quest-mapper:${api.taskId}`,
-      };
-      const settled = await (await child.submit(request, context)).wait(context);
-      let report = "";
-      if (settled.status === "done" && settled.type === "input" && settled.answer) {
-        const entry = await api.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
-        report = assistantText(entry);
-      }
-      return {
-        output: [{
-          type: "text",
-          text: JSON.stringify({
-            jobId: job.jobId,
-            mapperConversationId: childId,
-            status: settled.status,
-            report,
-          }),
-        }],
-      };
-    },
+    execute: async (job, api, context) => dispatchMapper(job, api, context, {
+      mapperExtensions, mapperModel, mapperInstructions, mapperMaxTurns,
+    }),
   });
   return defineExtension({ name: "quest-coordinator", tools: [delegate] });
+}
+
+const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const SLICE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+
+export function validateGoal(goal, browser, surreal = {}, runId) {
+  if (!Array.isArray(goal?.domains) || !goal.domains.length || goal.domains.length > 20) {
+    throw new Error('goal.domains must contain one to 20 exact domains or subdomains');
+  }
+  const domains = [...new Set(goal.domains.map((value) => String(value).toLowerCase()))];
+  if (domains.some((domain) => !DOMAIN.test(domain))) throw new Error('Goal contains an invalid domain');
+  const origins = domains.map((domain) => `https://${domain}`);
+  for (const origin of origins) {
+    if (browser?.allowedOrigins && !browser.allowedOrigins.includes(origin)) {
+      throw new Error(`Origin ${origin} is outside browser scope`);
+    }
+  }
+  const scope = surreal.scopeId ? `mapping_scope:${surreal.scopeId}` : undefined;
+  const context = surreal.contextId ? `observation_context:${surreal.contextId}` : undefined;
+  const goalId = runId ?? `quest_${randomUUID().replaceAll('-', '').slice(0, 24)}`;
+  if (!/^[a-z0-9][a-z0-9._-]{0,49}$/.test(goalId)) throw new Error('runId is invalid or too long');
+  return { id: goalId, domains, origins, scope, context };
+}
+
+/** Root's only write-capable path is task-owned delegation to a child mapper. */
+export function createGoalCoordinatorExtension({
+  goal, inventoryReader, scopeForDomain, mapperExtension, mapperModel,
+  mapperInstructions = MAPPER_INSTRUCTIONS, mapperMaxTurns = 50,
+  maxCasesPerSlice = 4,
+}) {
+  const delegate = defineTool({
+    name: 'delegate_mapping',
+    description: 'Deploy a dedicated mapper child for a self-chosen bounded slice of the declared domain scope. Use an empty caseIds queue for browser discovery.',
+    parameters: obj({ sliceId: str({ minLength: 1 }), domain: str({ minLength: 1 }),
+      caseIds: arr(str({ minLength: 1 })) }),
+    replay: 'safe',
+    execute: async (args, api, context) => {
+      if (!SLICE.test(args.sliceId)) throw new Error('sliceId must be a short stable slug');
+      if (!goal.domains.includes(args.domain)) throw new Error('Domain is outside the declared goal');
+      if (args.caseIds.length > maxCasesPerSlice || new Set(args.caseIds).size !== args.caseIds.length) {
+        throw new Error(`Choose at most ${maxCasesPerSlice} distinct cases per slice`);
+      }
+      const inventory = await inventoryReader(args.domain);
+      const known = new Set(inventory.cases.map((item) => item.sourceId));
+      for (const id of args.caseIds) if (!known.has(id)) throw new Error(`Case ${id} is absent from this scope`);
+      const jobId = `${goal.id}.${args.sliceId}`;
+      if (jobId.length > 95) throw new Error('Derived mapper job ID is too long');
+      const scope = scopeForDomain ? await scopeForDomain(args.domain) : goal.scope;
+      if (!scope) throw new Error('The domain has no resolved mapping scope');
+      const job = { jobId, sliceId: args.sliceId, domain: args.domain,
+        target: `https://${args.domain}/`, scope,
+        caseIds: args.caseIds, mode: args.caseIds.length ? 'map' : 'discover' };
+      await api.commit(async (tx) => {
+        const state = await tx.doc(GoalDispatchDoc, api.conversationId);
+        if (state.runId !== goal.id) { state.runId = goal.id; state.slices = {}; }
+        const previous = state.slices[args.sliceId];
+        if (previous && previous.taskId !== api.taskId) {
+          throw new Error(`sliceId ${args.sliceId} has already been delegated in this goal`);
+        }
+        state.slices[args.sliceId] = {
+          taskId: api.taskId, domain: args.domain, caseIds: args.caseIds, jobId,
+        };
+      }, context);
+      return dispatchMapper(job, api, context, {
+        mapperExtensions: [mapperExtension], mapperModel, mapperInstructions,
+        mapperMaxTurns, durableJob: true,
+      });
+    },
+  });
+  return defineExtension({ name: 'quest-goal-coordinator', tools: [delegate] });
 }
 
 export function validateJob(job, browser) {
@@ -201,17 +311,142 @@ ${JSON.stringify(job)}`;
   }
 }
 
-async function main() {
-  const configPath = process.argv[2];
-  if (!configPath) throw new Error("Usage: node coordinator.mjs /path/to/job.json");
-  const config = JSON.parse(await readFile(configPath, "utf8"));
+/**
+ * One domain-only goal. Operational credentials and browser settings come from the
+ * local operator configuration, never from the prompt sent to either Pi agent.
+ * The root reads SurrealDB but the mapper child alone receives browser and write tools.
+ */
+export async function runMappingGoal(config, {
+  models, storage, resolveScope = resolveDomainScope,
+  readInventory = readScopeInventory, mapperExtensionsForJob,
+} = {}) {
+  const context = BACKGROUND_CONTEXT;
+  const goalInput = config.goal ?? { domains: config.domains };
+  const scoped = validateGoal(goalInput, config.browser);
+  const providerModels = models ?? await ModelRuntime.create();
+  const mapperModel = config.model ?? { provider: 'openai-codex', modelId: process.env.QUEST_MODEL_ID };
+  if (!mapperModel?.provider || !mapperModel?.modelId) throw new Error('A model is required');
+  if (!config.surreal || !config.browser) throw new Error('Operator SurrealDB and browser settings are required');
+  const evidenceRoot = config.browser.evidenceRoot ?? path.join(homedir(), '.local', 'share', 'quest-harness', 'evidence');
+  if (!path.isAbsolute(evidenceRoot)) throw new Error('Browser evidenceRoot must be absolute');
+  const domainOrigin = (domain) => `https://${domain}`;
+  const resolve = (domain) => resolveScope({ ...config.surreal, allowedOrigins: [domainOrigin(domain)] }, domain);
+  // Resolve each host before opening Pi so ambiguity cannot be mistaken for an empty map.
+  await Promise.all(scoped.domains.map(resolve));
+  const inventoryReader = async (domain) => {
+    const resolved = await resolve(domain);
+    return readInventory({ ...config.surreal,
+      applicationId: resolved.applicationId, contextId: resolved.contextId, scopeId: resolved.scopeId });
+  };
+  const scopeForDomain = async (domain) => `mapping_scope:${(await resolve(domain)).scopeId}`;
+  const buildMapper = async (job) => {
+    const resolved = await resolve(job.domain);
+    const browserConfig = { ...config.browser,
+      interceptor: config.browser.interceptor ??
+        (config.browser.launch || config.browser.cdpUrl ? undefined : {}),
+      allowedOrigins: [domainOrigin(job.domain)], evidenceRoot, jobId: job.jobId };
+    const mappingConfig = { ...config.surreal,
+      applicationId: resolved.applicationId, contextId: resolved.contextId,
+      scopeId: resolved.scopeId, jobId: job.jobId, caseIds: job.caseIds,
+      evidenceRoot, allowedOrigin: domainOrigin(job.domain),
+      requireManifest: Boolean(browserConfig.interceptor) };
+    if (mapperExtensionsForJob) return mapperExtensionsForJob(job, mappingConfig, browserConfig);
+    const browser = browserConfig.interceptor
+      ? createInterceptorBrowserExtension(browserConfig)
+      : createBrowserExtension(browserConfig);
+    return [browser, createMapperExtension(mappingConfig),
+      createTransitionExtension(mappingConfig), createCaseProgressExtension(mappingConfig),
+      createBootstrapExtension({ ...mappingConfig,
+        allowedOrigins: [domainOrigin(job.domain)] })];
+  };
+  const templateJob = { jobId: 'quest_template', domain: scoped.domains[0],
+    target: domainOrigin(scoped.domains[0]) + '/', caseIds: [] };
+  const dynamic = createDynamicMapperExtension({
+    templateExtensions: await buildMapper(templateJob), buildExtensions: buildMapper,
+  });
+  const inspection = createGoalInventoryExtension(scoped.domains, inventoryReader);
+  const registry = createRegistry();
+  registry.install(dynamic);
+  registry.install(inspection);
+  const storageFile = config.storageFile
+    ?? path.join(homedir(), '.local', 'share', 'quest-harness', 'goal-agent.sqlite');
+  if (!storage) await mkdir(path.dirname(storageFile), { recursive: true });
+  const harness = await Harness.open(storage ?? await openNodeSqliteStorage(storageFile),
+    { models: providerModels, registry }, context);
+  try {
+    const root = await harness.root(context);
+    const runId = await root.commit(async (tx) => {
+      const state = await tx.doc(GoalRunDoc, root.id);
+      if (state.status === 'running' && state.runId) {
+        if (JSON.stringify(state.domains) !== JSON.stringify(scoped.domains)) {
+          throw new Error('Another domain goal is still running in this durable coordinator');
+        }
+        return state.runId;
+      }
+      state.runId = `quest_${randomUUID().replaceAll('-', '').slice(0, 24)}`;
+      state.domains = scoped.domains;
+      state.status = 'running';
+      return state.runId;
+    }, context);
+    const goal = validateGoal(goalInput, config.browser, {}, runId);
+    const coordinator = createGoalCoordinatorExtension({
+      goal, inventoryReader, scopeForDomain, mapperExtension: dynamic,
+      mapperModel, mapperMaxTurns: config.mapperMaxTurns ?? 50,
+      maxCasesPerSlice: config.maxCasesPerSlice ?? 4,
+    });
+    registry.install(coordinator);
+    await root.configure({ model: mapperModel, extensions: [inspection, coordinator],
+      instructions: GOAL_COORDINATOR_INSTRUCTIONS,
+      maxTurns: config.coordinatorMaxTurns ?? 100 }, context);
+    harness.resume();
+    const settled = await (await root.submit({ type: 'input',
+      content: JSON.stringify({ domains: goal.domains }),
+      requestId: `quest-goal:${goal.id}` }, context)).wait(context);
+    let answer = '';
+    if (settled.status === 'done' && settled.type === 'input' && settled.answer) {
+      answer = assistantText(await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context));
+    }
+    const inventories = await Promise.all(goal.domains.map(async (domain) =>
+      ({ domain, inventory: await inventoryReader(domain) })));
+    if (settled.status === 'done') {
+      await root.commit(async (tx) => {
+        const state = await tx.doc(GoalRunDoc, root.id);
+        if (state.runId === goal.id) state.status = 'done';
+      }, context);
+    }
+    return { status: settled.status, answer,
+      coordinatorConversationId: root.id, runId: goal.id, inventories };
+  } finally {
+    await harness.close(context);
+  }
+}
+
+async function loadOperatorConfig(configPath) {
+  const config = JSON.parse(await readFile(configPath, 'utf8'));
   if (config.surreal?.passwordFile && !config.surreal.password) {
-    config.surreal.password = (await readFile(config.surreal.passwordFile, "utf8")).trim();
+    config.surreal.password = (await readFile(config.surreal.passwordFile, 'utf8')).trim();
   }
   if (!config.surreal?.password && process.env.QUEST_SURREAL_PASSWORD) {
     config.surreal.password = process.env.QUEST_SURREAL_PASSWORD;
   }
-  const result = await runMappingJob(config);
+  return config;
+}
+
+async function main() {
+  const arg = process.argv[2];
+  if (!arg) throw new Error('Usage: node coordinator.mjs --domains host.example[,other.example] | /path/to/job-or-goal.json');
+  let config;
+  if (arg === '--domains') {
+    const domains = process.argv[3]?.split(',').map((domain) => domain.trim()).filter(Boolean);
+    if (!domains?.length || process.argv.length > 4) throw new Error('--domains requires a comma-separated list');
+    const operatorPath = process.env.QUEST_OPERATOR_CONFIG
+      ?? path.join(homedir(), '.local', 'share', 'quest-harness', 'operator.json');
+    config = await loadOperatorConfig(operatorPath);
+    config.goal = { domains };
+  } else {
+    config = await loadOperatorConfig(arg);
+  }
+  const result = config.goal || config.domains ? await runMappingGoal(config) : await runMappingJob(config);
   process.stdout.write(JSON.stringify(result) + "\n");
   if (result.status !== "done") process.exitCode = 1;
 }
