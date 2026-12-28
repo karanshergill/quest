@@ -99,7 +99,7 @@ test('main Pi coordinator chooses and delegates two distinct slices from scope i
   })] });
   const dynamic = createDynamicMapperExtension({
     templateExtensions: [fixtureMapper({ jobId: 'template', caseIds: [] })],
-    buildExtensions: fixtureMapper,
+    buildExtensions: (job) => [fixtureMapper(job)],
   });
   const coordinator = createGoalCoordinatorExtension({
     goal, inventoryReader: async () => ({ cases }), mapperExtension: dynamic,
@@ -134,13 +134,6 @@ test('main Pi coordinator chooses and delegates two distinct slices from scope i
       JSON.parse(entry.model[0].content.find((part) => part.type === 'text').text));
     assert.deepEqual(delegations.map((item) => item.status), ['done', 'done'],
       `Mapper delegation results: ${JSON.stringify(delegations)}`);
-    if (writes.length !== 2) {
-      const child = await harness.conversation(delegations[0].mapperConversationId, context);
-      const childEntries = await child.entries({}, 100, undefined, context);
-      const toolResults = childEntries.items.filter((entry) => ToolResultEntry.is(entry))
-        .map((entry) => entry.model?.[0]);
-      assert.fail(`Mapper tools did not execute: ${JSON.stringify(toolResults)}`);
-    }
     assert.deepEqual(writes, [
       { jobId: 'fixture_goal.home-1', caseIds: ['home.route'] },
       { jobId: 'fixture_goal.explore-1', caseIds: ['explore.route'] },
