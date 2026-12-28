@@ -168,6 +168,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
     if (!authenticated && (!navigate || !url)) {
       throw new Error('Observe a scoped URL with an authenticated probe before using this tab');
     }
+    let openedNow = false;
     if (tabId === undefined) {
       const before = new Set((await tabs()).map((item) => String(item.id)));
       const probe = settings.authProbe;
@@ -179,11 +180,17 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
         ?? after.find((item) => !before.has(String(item.id)) && item.managed && allowedOrigins.has(new URL(item.url).origin));
       if (!candidate || !candidate.managed) throw new Error('Interceptor did not identify a managed mapper tab');
       tabId = candidate.id;
+      openedNow = true;
     }
     if (!authenticated) {
       const probe = settings.authProbe;
       const page = await current();
-      if (page.url !== probe.url) await command('navigate', [probe.url]);
+      // A freshly opened guard that redirected to login has already failed.
+      // Navigating it back could hide the redirect and falsely pass the check.
+      if (openedNow && !new URL(page.url).pathname.startsWith(probe.pathPrefix)) {
+        throw new Error('Authenticated probe redirected or failed');
+      }
+      if (!openedNow && page.url !== probe.url) await command('navigate', [probe.url]);
       const guarded = await current();
       if (!new URL(guarded.url).pathname.startsWith(probe.pathPrefix)) throw new Error('Authenticated probe redirected or failed');
       const read = await command('read', ['--full']);
