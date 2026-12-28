@@ -104,19 +104,26 @@ export async function readControlLeads(config, observationRows, interactionRows)
   }
   const recent = (rows) => [...rows].sort((a, b) =>
     (Date.parse(b.observed_at) || 0) - (Date.parse(a.observed_at) || 0));
-  const observations = recent(observationRows)
+  const eligibleObservations = recent(observationRows)
     .filter((row) => EVIDENCE_ID.test(idText(row.id)) &&
-      idText(row.id).startsWith('ui_observation:'))
-    .slice(0, CONTROL_SCAN_LIMIT);
-  const interactions = recent(interactionRows)
+      idText(row.id).startsWith('ui_observation:'));
+  const eligibleInteractions = recent(interactionRows)
     .filter((row) => EVIDENCE_ID.test(idText(row.id)) &&
-      idText(row.id).startsWith('interaction_occurrence:'))
-    .slice(0, CONTROL_SCAN_LIMIT);
+      idText(row.id).startsWith('interaction_occurrence:'));
+  const observations = eligibleObservations.slice(0, CONTROL_SCAN_LIMIT);
+  const interactions = eligibleInteractions.slice(0, CONTROL_SCAN_LIMIT);
+  const sourceWindow = { observationLimit: CONTROL_SCAN_LIMIT,
+    observationsOmittedAtLeast: Math.max(0, eligibleObservations.length - observations.length),
+    interactionsOmittedAtLeast: Math.max(0, eligibleInteractions.length - interactions.length) };
+  const sourceTruncated = sourceWindow.observationsOmittedAtLeast > 0 ||
+    sourceWindow.interactionsOmittedAtLeast > 0;
   const occurrenceIds = [...observations, ...interactions].map((row) => idText(row.id));
   if (!occurrenceIds.length) return { status: 'empty', routes: [],
     ambiguousInteractions: [], failures: { count: 0, sample: [] },
     observationsScanned: 0, observationsVerified: 0, interactionsScanned: 0,
-    truncated: false };
+    outOfWindowInteractionCount: 0, outOfWindowInteractions: { count: 0, sample: [] },
+    sourceWindow, sourceTruncated, snapshotCutoff: null, newerEvidenceDeferred: null,
+    truncated: sourceTruncated };
   const maxLinks = CONTROL_SCAN_LIMIT * 3;
   const [links] = await sql(config,
     `SELECT in, out, position, content FROM captured_in WHERE in IN [${occurrenceIds.join(',')}] LIMIT ${maxLinks + 1};`);
@@ -190,11 +197,14 @@ export async function readControlLeads(config, observationRows, interactionRows)
     ambiguousInteractions: derived.ambiguousInteractions.slice(0, SAMPLE_LIMIT),
     ambiguousInteractionCount: derived.ambiguousInteractions.length,
     failures: { count: derived.failures.length, sample: derived.failures.slice(0, SAMPLE_LIMIT) },
+    outOfWindowInteractionCount: derived.outOfWindowInteractions.length,
+    outOfWindowInteractions: { count: derived.outOfWindowInteractions.length,
+      sample: derived.outOfWindowInteractions.slice(0, SAMPLE_LIMIT) },
+    sourceWindow, sourceTruncated, snapshotCutoff: null, newerEvidenceDeferred: null,
     observationsScanned: derived.observationsScanned,
     observationsVerified: derived.observationsVerified,
     interactionsScanned: derived.interactionsScanned,
-    truncated: derived.truncated || observationRows.length > CONTROL_SCAN_LIMIT ||
-      interactionRows.length > CONTROL_SCAN_LIMIT || derived.routes.length > STATE_LIMIT ||
+    truncated: derived.truncated || sourceTruncated || derived.routes.length > STATE_LIMIT ||
       routes.some((route) => route.controlsTruncated),
     note: derived.note };
 }
@@ -257,6 +267,15 @@ async function readFrontier(config, context, caseRows, evidenceIds) {
   }
   const allStates = [...stateMap.values()].sort((a, b) => a.key.localeCompare(b.key));
   const controls = await readControlLeads(config, observations, interactions);
+  const represented = new Set((controls.routes ?? []).map((route) => route.key));
+  const unrepresented = allStates.filter((state) => !represented.has(state.key));
+  controls.unrepresentedObservedStates = {
+    count: unrepresented.length,
+    sample: unrepresented.slice(0, SAMPLE_LIMIT).map((state) => state.key),
+    more: unrepresented.length > SAMPLE_LIMIT,
+  };
+  controls.observedStateCount = allStates.length;
+  if (unrepresented.length) controls.truncated = true;
   return {
     observationsTotal: observationCount, interactionsTotal: interactionCount,
     linkedObservations, linkedInteractions,
