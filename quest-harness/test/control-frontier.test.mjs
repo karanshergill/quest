@@ -41,8 +41,8 @@ test('verified same-route controls and actions remain leads, not safe or complet
   const observations = [];
   try {
     for (const [index, tree] of [
-      ['one', { tree: '- button "Filter"\n- tab "Unread"\n- button "Start application"\n- button "Delete" [disabled]', text: 'secret@example.com' }],
-      ['two', { tree: '- button "Filter"\n- tab "Unread"\n- button "Start application"\n- button "Delete" [disabled]' }],
+      ['one', { tree: '[e1] button "Filter"\n[e2] tab "Unread"\n[e3] button "Start application"\n[e4] button "Delete" [disabled]', text: 'secret@example.com' }],
+      ['two', { tree: '[e1] button "Filter"\n[e2] tab "Unread"\n[e3] button "Start application"\n[e4] button "Delete" [disabled]' }],
     ]) {
       const snapshot = Buffer.from(JSON.stringify(tree));
       const screenshot = Buffer.from(`image-${index}`);
@@ -78,6 +78,9 @@ test('verified same-route controls and actions remain leads, not safe or complet
     assert.ok(result.routes[0].controls.every((control) => control.evidenceIds.length === 2));
     assert.deepEqual(result.ambiguousInteractions.map((item) => [item.action, item.snapshotChanged, item.effect]),
       [['click', true, 'requires_review']]);
+    const filter = result.routes[0].controls.find((item) => item.label === 'Filter');
+    assert.equal(result.ambiguousInteractions[0].attemptedControlKey, filter.key);
+    assert.equal(JSON.stringify(result.routes).includes('e1'), false);
     assert.equal(JSON.stringify(result).includes('secret@example.com'), false);
     assert.equal(JSON.stringify(result).includes('hidden'), false);
     observations[0].snapshotSha256 = '0'.repeat(64);
