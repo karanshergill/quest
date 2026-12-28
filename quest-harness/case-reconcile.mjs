@@ -43,7 +43,9 @@ async function sql(config, body) {
 function safeText(value, min, max) {
   if (typeof value !== 'string' || value.trim().length < min || value.length > max ||
       /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(value) ||
-      /\b(?:eyJ[A-Za-z0-9_-]+\.){2}[A-Za-z0-9_-]+\b/.test(value)) {
+      /\b(?:\+?\d[\d ().-]{8,}\d)\b/.test(value) ||
+      /\b(?:eyJ[A-Za-z0-9_-]+\.){2}[A-Za-z0-9_-]+\b/.test(value) ||
+      /\b[A-Za-z0-9_-]{40,}\b/.test(value)) {
     throw new Error('Case review text is missing, too long, or contains private values');
   }
   return value.trim();
@@ -129,7 +131,8 @@ export async function reconcilePresenceCase(raw, args, options = {}) {
     throw new Error('Case contract does not name the exact reviewed evidence and state');
   }
   const quote = safeText(args.visibleQuote, 12, 160);
-  if (!review.preview.snapshot.toLowerCase().includes(quote.toLowerCase())) {
+  if (/^\[(?:email|phone|token|long value)\]$/i.test(quote) ||
+      !review.preview.snapshot.toLowerCase().includes(quote.toLowerCase())) {
     throw new Error('Visible case anchor is absent from verified snapshot');
   }
   const statement = safeText(args.scopeStatement, 35, 240);
