@@ -172,7 +172,8 @@ export async function readControlLeads(config, observationRows, interactionRows)
   try {
     derived = await deriveControlFrontier({ origin: config.allowedOrigin,
       evidenceRoot: config.evidenceRoot, observations: captureRows,
-      interactions: actionRows, maxObservations: CONTROL_SCAN_LIMIT,
+      interactions: actionRows, knownObservationIds: eligibleObservations.map((row) => idText(row.id)),
+      maxObservations: CONTROL_SCAN_LIMIT,
       maxInteractions: CONTROL_SCAN_LIMIT });
   } catch (error) {
     return { status: 'unavailable', reason: 'evidence_root_unreadable',
