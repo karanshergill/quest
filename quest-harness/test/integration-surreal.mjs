@@ -334,15 +334,16 @@ try {
   assert.equal(imported.verifiedRows, 1);
   assert.equal(importedAgain.verifiedRows, 1);
   const [proxyRows, proxyArtifacts, proxyScope] = await query(base, [
-    "SELECT id, context, kind, origin, endpoint, status FROM interaction_occurrence WHERE source = 'caido'",
+    "SELECT id, context, context.environment AS environment, kind, origin, endpoint, status FROM interaction_occurrence WHERE source = 'caido'",
     "SELECT id, sha256, reference FROM artifact WHERE source = 'caido'",
     "SELECT sources FROM mapping_scope:" + fresh.scopeId,
   ].join(';\\n') + ';');
   assert.equal(proxyRows.length, 1);
   assert.equal(proxyRows[0].kind, 'network');
   assert.equal(proxyRows[0].origin, 'unknown');
-  assert.equal(proxyRows[0].endpoint, undefined);
-  assert.notEqual(String(proxyRows[0].context), 'observation_context:' + fresh.contextId);
+  assert.equal(proxyRows[0].endpoint == null, true);
+  assert.equal(proxyRows[0].environment, 'unknown');
+  assert.equal(proxyRows[0].status, 200);
   assert.equal(proxyArtifacts.length, 1);
   assert.match(proxyArtifacts[0].sha256, /^[a-f0-9]{64}$/);
   assert.equal((await readFile(proxyArtifacts[0].reference, 'utf8')).includes('hidden'), false);
