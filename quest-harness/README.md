@@ -193,3 +193,31 @@ may accept narrow observed claims or record scoped nonacceptance decisions; it
 never reopens the browser or reconciles coverage cases. A private operator can
 set `reviewRetryDecisions: true` for an intentional re-review after evidence
 changes.
+
+## Guarded case reconciliation
+
+Accepted narrow claims do not automatically close coverage cases. The browser-free
+case review pass reads only the exact domain's existing scoped evidence, selects
+single-observation cases with one independently accepted presence claim, and asks
+a separate Pi reviewer child whether that case means exactly the visible state
+presence. Other cases remain `observed_unmapped`, including multi-observation,
+action, and ambiguous cases. No route or workflow completeness follows.
+
+On the remote operator machine, validate the guarded SurrealDB transaction in
+a disposable in-memory database, then run a bounded independent review:
+
+```sh
+node test/integration-case-reconcile.mjs
+node case-review-only.mjs --domains work.mercor.com
+```
+
+The public input is only the domain list; the operator file supplies Pi,
+SurrealDB, and the existing evidence directory. `maxCasesPerReviewGoal` in the
+private operator file defaults to four. The case reviewer sees verified hashes
+and a redacted snapshot excerpt. A successful review records an exact
+one-observation `map_records` pair, `quest-case-reviewer`, and a narrow reason.
+An inconclusive child leaves the case open. The handoff export includes this
+reason and flags a reconciled case for revalidation if its exact accepted claim
+or capture artifacts no longer match. The audit is a warning, not an automatic
+status downgrade. Additional explicit case contracts are required for
+transitions, form steps, and complete workflows.
