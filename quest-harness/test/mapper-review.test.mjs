@@ -43,7 +43,8 @@ async function fixture() {
       standing: 'candidate', missing: null, history: [] }],
     [{ out: stateId, values: ['existence'] }, { out: classificationId, values: ['existence'] }],
     [{ out: observationId }],
-    [{ id: 'coverage_case:review', evidence_refs: [observationId] }],
+    [{ id: 'coverage_case:review', status: 'observed_unmapped',
+      observed_context: context, evidence_refs: [observationId] }],
     [{ id: context, application: app }], [{ id: scope, application: app }]],
     [[{ id: observationId, application: app, context, source: 'app_explorer',
       source_id: `${jobId}/view1`, address_shown: url, observed_at: capturedAt }], [], [
@@ -122,8 +123,13 @@ test('changed bytes and foreign case links are refused before mutation', async (
     await writeFile(f.snapshotPath, 'a changed accessibility tree');
     await assert.rejects(() => inspectObservedClaim(f.withReplies(f.inspection), claimId), /SHA-256 mismatch/);
     const foreign = f.inspection.map((part) => structuredClone(part));
-    foreign[0][3] = [{ id: 'coverage_case:review', evidence_refs: [] }];
+    foreign[0][3] = [{ id: 'coverage_case:review', status: 'observed_unmapped',
+      observed_context: context, evidence_refs: [] }];
     await assert.rejects(() => inspectObservedClaim(f.withReplies(foreign), claimId), /linked to a case/);
+    const wrongCaseContext = f.inspection.map((part) => structuredClone(part));
+    wrongCaseContext[0][3][0].observed_context = 'observation_context:other';
+    await assert.rejects(() => inspectObservedClaim(f.withReplies(wrongCaseContext), claimId),
+      /linked to a case/);
   } finally { await f.cleanup(); }
 });
 
@@ -217,7 +223,8 @@ async function navigationFixture() {
       standing: 'candidate', missing: null, history: [] }],
     [actionId, offerId, leadId, beforeState, afterState].map((out) => ({ out, values: ['existence'] })),
     [beforeId, interactionId, afterId].map((out) => ({ out })),
-    [{ id: 'coverage_case:review', evidence_refs: [beforeId, interactionId, afterId] }],
+    [{ id: 'coverage_case:review', status: 'observed_unmapped',
+      observed_context: context, evidence_refs: [beforeId, interactionId, afterId] }],
     [{ id: context, application: app }], [{ id: scope, application: app }]],
     [[
       { id: beforeId, application: app, context, source: 'app_explorer',
