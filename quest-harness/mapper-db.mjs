@@ -108,6 +108,31 @@ async function verifiedFile(root, filename, expectedHex) {
   return actualPath;
 }
 
+async function verifyCaptureManifest(config, args) {
+  if (!config.requireManifest) return;
+  const manifestPath = path.join(path.dirname(args.screenshotPath), `${args.sourceId}.json`);
+  const root = await realpath(config.evidenceRoot);
+  const file = await realpath(manifestPath);
+  const relative = path.relative(root, file);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error("Capture manifest is outside the evidence root");
+  }
+  if (path.dirname(file) !== path.dirname(args.screenshotPath) ||
+      path.dirname(file) !== path.dirname(args.snapshotPath)) {
+    throw new Error("Capture manifest is not beside both evidence files");
+  }
+  const manifest = JSON.parse(await readFile(file, "utf8"));
+  const expected = {
+    sourceId: args.sourceId, url: args.url, title: args.title,
+    capturedAt: args.capturedAt, screenshotPath: args.screenshotPath,
+    screenshotSha256: args.screenshotSha256, snapshotPath: args.snapshotPath,
+    snapshotSha256: args.snapshotSha256,
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    if (manifest[key] !== value) throw new Error(`Capture manifest ${key} does not match the observation`);
+  }
+}
+
 async function sql(config, statement) {
   const endpoint = new URL("sql", config.url.href.endsWith("/") ? config.url : `${config.url.href}/`);
   const response = await config.fetchImpl(endpoint, {
@@ -159,22 +184,48 @@ export async function readMapContext(rawConfig) {
   const config = configFor(rawConfig);
   const application = recordId("application", config.applicationId);
   const scope = recordId("mapping_scope", config.scopeId);
-  const [screenRows, stateRows, caseRows, gapResult] = await sql(config, [
+  const [screenRows, stateRows, caseRows, gapResult, coverRows] = await sql(config, [
     `SELECT id, slug FROM screen WHERE application = ${application} ORDER BY key LIMIT 51`,
     `SELECT id, parent, slug FROM ui_state WHERE application = ${application} ORDER BY key LIMIT 101`,
     `SELECT id, source_id, area, status FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id LIMIT 101`,
     `RETURN fn::list_mapping_gaps(${application}, NONE, { scope: ${scope}, parts: ["gaps"], records: 20 })`,
+    // A row in screen/ui_state is only a proposed definition until an active
+    // claim covers its existence. This read is deliberately bounded like the
+    // definitions above; truncated matches remain unknown, never accepted.
+    `SELECT out, values, in.standing AS standing FROM covers WHERE ` +
+      `out IN (SELECT VALUE id FROM screen WHERE application = ${application} ORDER BY key LIMIT 51) ` +
+      `OR out IN (SELECT VALUE id FROM ui_state WHERE application = ${application} ORDER BY key LIMIT 101) LIMIT 1501`,
   ].join(";\n") + ";");
   const rows = (value) => Array.isArray(value) ? value : [];
   const gaps = gapResult?.gaps;
+  const coverage = new Map();
+  const acceptedStandings = new Set(["active", "candidate", "disputed", "superseded", "withdrawn"]);
+  for (const row of rows(coverRows).slice(0, 1500)) {
+    if (row.values !== "all" && !(Array.isArray(row.values) && row.values.includes("existence"))) continue;
+    const standing = Array.isArray(row.standing) ? row.standing[0] : row.standing;
+    if (!acceptedStandings.has(standing)) continue;
+    const id = idText(row.out);
+    if (!coverage.has(id)) coverage.set(id, new Set());
+    coverage.get(id).add(standing);
+  }
+  const coveragesTruncated = rows(coverRows).length > 1500;
+  const standingFor = (id) => {
+    const seen = coverage.get(idText(id));
+    for (const standing of ["active", "disputed", "candidate", "superseded", "withdrawn"]) {
+      if (seen?.has(standing)) return standing;
+    }
+    return coveragesTruncated ? "unknown" : "unclaimed";
+  };
   return {
     application,
     scope,
     screens: rows(screenRows).slice(0, 50).map((item) => ({
       id: safeLabel(idText(item.id), 120), slug: safeLabel(item.slug, 80),
+      definitionStanding: standingFor(item.id),
     })),
     states: rows(stateRows).slice(0, 100).map((item) => ({
       id: safeLabel(idText(item.id), 120), parent: safeLabel(idText(item.parent), 120), slug: safeLabel(item.slug, 80),
+      definitionStanding: standingFor(item.id),
     })),
     coverageCases: rows(caseRows).slice(0, 100).map((item) => ({
       id: safeLabel(idText(item.id), 120), sourceId: safeLabel(item.source_id, 120), area: safeLabel(item.area, 80),
@@ -192,6 +243,7 @@ export async function readMapContext(rawConfig) {
       states: rows(stateRows).length > 100,
       coverageCases: rows(caseRows).length > 100,
       gaps: Boolean(gapResult?.more?.gaps),
+      definitionClaims: coveragesTruncated,
     },
   };
 }
@@ -279,6 +331,7 @@ export async function recordMapPresence(rawConfig, rawArgs) {
   ]);
   args.screenshotPath = screenshotPath;
   args.snapshotPath = snapshotPath;
+  await verifyCaptureManifest(config, args);
   const short = digest(`${config.applicationId}/${config.source}/${config.jobId}/${args.sourceId}`);
   const refs = {
     short,
