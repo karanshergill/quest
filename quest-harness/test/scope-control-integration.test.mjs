@@ -80,6 +80,36 @@ test('scoped control join reads Surreal string receipt position and verifies sam
     assert.equal(result.routes[0].controls.length, 12);
     assert.equal(result.moreControls, true);
     assert.equal(result.truncated, true);
+    assert.equal(result.sourceTruncated, false);
+    assert.equal(result.outOfWindowInteractionCount, 0);
+
+    // Older endpoints remain known to the scoped read but fall outside the
+    // bounded 160-capture verification window as newer captures accrue.
+    const afterLinks = links.filter((item) => item.in === observations[1].id);
+    const screenshot = artifacts.find((item) => item.id === 'artifact:after_image');
+    const snapshot = artifacts.find((item) => item.id === 'artifact:after_tree');
+    for (let index = 0; index < 159; index++) {
+      const part = 'extra_' + index;
+      const id = 'ui_observation:extra_' + index;
+      await writeFile(path.join(dir, part + '.json'), JSON.stringify({
+        sourceId: part, url, screenshotPath: screenshot.reference,
+        snapshotPath: snapshot.reference, screenshotSha256: screenshot.sha256,
+        snapshotSha256: snapshot.sha256,
+      }));
+      observations.push({ id, source_id: jobId + '/' + part,
+        address_shown: url,
+        observed_at: new Date(Date.parse('2026-12-29T12:01:00.000Z') + index * 1000).toISOString() });
+      links.push(...afterLinks.map((item) => ({ ...item, in: id })));
+    }
+    const windowed = await readControlLeads(config, observations, interactions);
+    assert.equal(windowed.observationsScanned, 160);
+    assert.equal(windowed.observationsVerified, 160);
+    assert.equal(windowed.sourceTruncated, true);
+    assert.equal(windowed.sourceWindow.observationsOmittedAtLeast, 1);
+    assert.equal(windowed.outOfWindowInteractionCount, 1);
+    assert.deepEqual(windowed.outOfWindowInteractions.sample[0].endpointEvidenceIds,
+      [observations[0].id]);
+    assert.equal(windowed.failures.count, 0);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
