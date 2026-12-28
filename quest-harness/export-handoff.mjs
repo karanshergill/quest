@@ -14,7 +14,7 @@ const CONTROL_ROLES = new Set(['button', 'link', 'tab', 'menuitem', 'checkbox', 
   'switch', 'combobox', 'textbox', 'searchbox']);
 const MAX = { cases: 1000, observations: 2000, interactions: 2000,
   captures: 6000, artifacts: 6000, supports: 6000, claims: 3000,
-  covers: 6000, definitions: 1000, graph: 6000 };
+  covers: 6000, definitions: 1000, graph: 6000, reviewDecisions: 3000 };
 const first = (rows) => Array.isArray(rows) ? rows[0] : rows;
 const idText = (value) => typeof value === 'string' ? value :
   value?.tb && value?.id !== undefined ? `${value.tb}:${value.id}` :
@@ -307,6 +307,31 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
       ...(item.purpose ? { purpose: scrub(item.purpose, 240) } : {}),
     })).sort((a, b) => a.id.localeCompare(b.id));
   }
+  const knownClaimIds = new Set(claims.map((item) => item.id));
+  const knownEvidenceIds = new Set([...observationIds, ...interactionIds]);
+  const reviewDecisions = checkedRows(rows.reviewDecisions ?? [], 'review decisions', MAX.reviewDecisions)
+    .map((item) => ({
+      id: id(item.id), application: id(item.application), scope: id(item.scope),
+      context: id(item.context), subject: id(item.subject),
+      outcome: scrub(item.outcome, 40), reason: scrub(item.reason, 400),
+      evidenceRefs: sortedIds(item.evidence_refs ?? []),
+      evidenceVerified: Boolean(item.evidence_verified),
+      verificationIssue: item.verification_issue ? scrub(item.verification_issue, 80) : null,
+      reviewJobId: scrub(item.review_job_id, 100),
+      reviewer: scrub(item.reviewer, 40),
+      recordedAt: Number.isFinite(Date.parse(item.recorded_at)) ?
+        new Date(item.recorded_at).toISOString() : null,
+    })).sort((a, b) => a.id.localeCompare(b.id));
+  if (reviewDecisions.some((item) => item.application !== `application:${plan.applicationId}` ||
+      item.scope !== `mapping_scope:${plan.scopeId}` ||
+      item.context !== `observation_context:${plan.contextId}` ||
+      item.reviewer !== 'quest-reviewer')) {
+    throw new Error('Foreign review decision in scoped export');
+  }
+  const missingDecisionClaims = sortedIds(reviewDecisions.map((item) => item.subject)
+    .filter((value) => !knownClaimIds.has(value)));
+  const missingDecisionEvidence = sortedIds(reviewDecisions.flatMap((item) => item.evidenceRefs)
+    .filter((value) => !knownEvidenceIds.has(value)));
   const scopedFrontier = { ...inventory.frontier,
     controls: exportControlFrontier(inventory.frontier?.controls) };
   const activeByReviewer = claims.filter((item) => item.activeByReviewer).length;
@@ -325,6 +350,7 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
       gaps: inventory.gaps, claimStanding: inventory.claimStanding,
       frontier: scopedFrontier, cases },
     definitions, graph, observations, interactions, captures, artifacts, claims,
+    reviewDecisions,
     audit: {
       linkedObservations: observations.filter((item) => item.linkedToCase).length,
       unlinkedObservations: observations.filter((item) => !item.linkedToCase).length,
@@ -336,12 +362,14 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
       evidenceReferencesComplete: Object.values(evidenceReferences)
         .every((items) => items.length === 0),
       evidenceReferences,
-      independentReview: activeByReviewer ? 'partial recorded claim acceptance' :
-        'no accepted reviewer claim recorded',
+      independentReview: activeByReviewer || reviewDecisions.length ?
+        'partial recorded claim review' : 'no recorded claim review',
       claimReview: { recordedReviewerEvents, activeByReviewer,
+        declined: reviewDecisions.filter((item) => item.outcome === 'declined').length,
+        inconclusive: reviewDecisions.filter((item) => item.outcome === 'inconclusive').length,
         candidatesRemaining: claims.filter((item) => item.standing === 'candidate').length,
-        inconclusiveOrDeclinedDecisions: 'not durably recorded',
-        scope: 'only case evidence reached claims with quest-reviewer history' },
+        missingDecisionClaims, missingDecisionEvidence,
+        scope: 'only scoped case evidence reached claims and quest-reviewer decisions' },
     },
   };
   return { ...document, fingerprintSha256: hash(JSON.stringify(document)) };
@@ -388,16 +416,17 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
   ]);
   const artifactIds = sortedIds(captures.map((item) => item.out));
   const claimIds = sortedIds(supports.map((item) => item.in));
-  const [artifacts, claims, covers] = await Promise.all([
+  const [artifacts, claims, covers, reviewDecisions] = await Promise.all([
     selectByIds(config, 'artifact', 'id, application, reference, sha256, availability', 'id', artifactIds, 'artifacts', MAX.artifacts),
     selectByIds(config, 'claim', 'id, application, standing, basis, source, history', 'id', claimIds, 'claims', MAX.claims),
     selectByIds(config, 'covers', 'id, in, out, values', 'in', claimIds, 'covers', MAX.covers),
+    select(config, `SELECT id, application, scope, context, subject, outcome, reason, evidence_refs, evidence_verified, verification_issue, review_job_id, reviewer, recorded_at FROM quest_review_decision WHERE application = ${application} AND scope = ${scope}`, 'reviewDecisions', MAX.reviewDecisions),
   ]);
   if (artifacts.some((item) => id(item.application) !== application)) throw new Error('Foreign artifact in scoped evidence');
   if (claims.some((item) => id(item.application) !== application)) throw new Error('Foreign claim in scoped evidence');
   return assembleHandoff({ origin: parsed.origin, plan, inventory, evidenceRoot,
     rows: { cases, observations: scopedObservations, interactions: scopedInteractions,
-      captures, artifacts, supports, claims,
+      captures, artifacts, supports, claims, reviewDecisions,
       covers, features, screens, states, actions, instanceOf, hasScreen, offers, leadsTo } });
 }
 
