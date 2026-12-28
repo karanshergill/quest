@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { obj, str, arr } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
 const CASE_SOURCE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$/;
 const EVIDENCE_ID = /^(ui_observation|interaction_occurrence):[A-Za-z0-9_]+$/;
+const CAPTURE_SOURCE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+const SHA256 = /^[a-f0-9]{64}$/;
 const q = JSON.stringify;
 const first = (rows) => Array.isArray(rows) ? rows[0] : rows;
 const idText = (value) => typeof value === 'string' ? value :
@@ -62,11 +66,32 @@ function checkedInput(caseSourceId, evidenceIds) {
   return { caseSourceId, evidenceIds };
 }
 
+async function verifyDiscoveryRegistration(config, coverageCase) {
+  if (coverageCase.discovered_job_id !== config.jobId ||
+      !CAPTURE_SOURCE.test(coverageCase.discovered_capture_source_id ?? '') ||
+      !SHA256.test(coverageCase.discovered_capture_sha256 ?? '')) {
+    throw new Error('Coverage case was not registered from a verified capture in this discovery job');
+  }
+  if (!path.isAbsolute(config.evidenceRoot ?? '')) throw new Error('Discovery evidence root must be absolute');
+  const root = await fs.realpath(path.resolve(config.evidenceRoot, 'job-' + createHash('sha256')
+    .update(config.jobId).digest('hex').slice(0, 16)));
+  const manifestPath = await fs.realpath(path.join(root, coverageCase.discovered_capture_source_id + '.json'));
+  if (path.dirname(manifestPath) !== root) throw new Error('Registration manifest escaped the job directory');
+  const bytes = await fs.readFile(manifestPath);
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  if (hash !== coverageCase.discovered_capture_sha256 ||
+      JSON.parse(bytes.toString('utf8')).sourceId !== coverageCase.discovered_capture_source_id) {
+    throw new Error('Registration capture manifest changed since discovery');
+  }
+}
+
 /** Advance independent inventory only to observed_unmapped; never accept a claim. */
 export async function recordMapCaseProgress(rawConfig, rawInput) {
   const config = configFor(rawConfig);
   const { caseSourceId, evidenceIds } = checkedInput(rawInput.caseSourceId, rawInput.evidenceIds);
-  if (!config.caseIds.includes(caseSourceId)) throw new Error('Coverage case is outside this job queue');
+  const delegated = config.caseIds.includes(caseSourceId);
+  const discovery = !delegated && config.caseIds.length === 0 && config.scopeId.startsWith('disc_');
+  if (!delegated && !discovery) throw new Error('Coverage case is outside this job queue');
   const application = ref('application', config.applicationId);
   const context = ref('observation_context', config.contextId);
   const scope = ref('mapping_scope', config.scopeId);
@@ -75,7 +100,7 @@ export async function recordMapCaseProgress(rawConfig, rawInput) {
   const jobSession = 'exploration_session:map_' + createHash('sha256')
     .update(config.applicationId + '/' + config.source + '/' + config.jobId).digest('hex').slice(0, 24);
   const [caseRows, contextRows, scopeRows, sessionRows, observationRows, interactionRows, captureRows, supportRows] = await sql(config, [
-    'SELECT id, application, scope, source_id, status, observed_context, evidence_refs FROM coverage_case WHERE application = ' +
+    'SELECT id, application, scope, source_id, status, observed_context, evidence_refs, discovered_job_id, discovered_capture_source_id, discovered_capture_sha256 FROM coverage_case WHERE application = ' +
       application + ' AND scope = ' + scope + ' AND source_id = ' + q(caseSourceId),
     'SELECT id, application FROM ' + context,
     'SELECT id, application FROM ' + scope,
@@ -87,6 +112,7 @@ export async function recordMapCaseProgress(rawConfig, rawInput) {
   ].join(';\n') + ';');
   if (caseRows.length !== 1) throw new Error('Coverage case is missing or ambiguous for this scope');
   const coverageCase = caseRows[0];
+  if (discovery) await verifyDiscoveryRegistration(config, coverageCase);
   if (idText(first(contextRows)?.application) !== application || idText(first(scopeRows)?.application) !== application) {
     throw new Error('Observation context or mapping scope is missing or foreign');
   }
@@ -104,6 +130,10 @@ export async function recordMapCaseProgress(rawConfig, rawInput) {
   const rows = [...observationRows, ...interactionRows];
   if (rows.length !== evidenceIds.length || new Set(rows.map((row) => idText(row.id))).size !== evidenceIds.length) {
     throw new Error('A requested evidence record does not exist');
+  }
+  if (discovery && !observationRows.some((row) =>
+    row.source_id === config.jobId + '/' + coverageCase.discovered_capture_source_id)) {
+    throw new Error('Discovery case requires a recorded observation of its registration capture');
   }
   for (const row of rows) {
     const id = idText(row.id);
