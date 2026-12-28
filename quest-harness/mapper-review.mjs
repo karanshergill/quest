@@ -409,8 +409,10 @@ export async function recordReviewDecision(rawConfig, args) {
     ['observed_unmapped', 'reconciled'].includes(row.status) &&
     id(row.observed_context) === context)
     .flatMap((row) => (row.evidence_refs ?? []).map(id)));
-  if (evidenceIds.some((value) => !linked.has(value))) {
-    throw new Error('Review decision evidence is not case-linked in this scope');
+  const linkedEvidenceIds = evidenceIds.filter((value) => linked.has(value));
+  if (!linkedEvidenceIds.length ||
+      (args.outcome === 'declined' && linkedEvidenceIds.length !== evidenceIds.length)) {
+    throw new Error('Review decision has no sufficient case-linked support in this scope');
   }
   const obsIds = evidenceIds.filter((value) => value.startsWith('ui_observation:'));
   const interactionIds = evidenceIds.filter((value) => value.startsWith('interaction_occurrence:'));
@@ -449,8 +451,8 @@ export async function recordReviewDecision(rawConfig, args) {
     throw new Error('Review decision replay disagrees with the stored result');
   }
   return { decisionId, claimId: args.claimId, outcome: args.outcome,
-    evidenceRefs: evidenceIds, evidenceVerified, verificationIssue,
-    claimStanding: 'candidate' };
+    evidenceRefs: evidenceIds, caseLinkedEvidenceRefs: linkedEvidenceIds,
+    evidenceVerified, verificationIssue, claimStanding: 'candidate' };
 }
 
 /** Install on a review child only. It has no browser or map-authoring tools. */
