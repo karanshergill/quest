@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { readControlLeads } from '../scope-inventory.mjs';
+
+const sha = (value) => createHash('sha256').update(value).digest('hex');
+
+test('scoped control join reads Surreal string receipt position and verifies same-route action', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'quest-scope-control-'));
+  const jobId = 'quest_fixture.slice';
+  const dir = path.join(root, 'job-' + sha(jobId).slice(0, 16));
+  const origin = 'https://fixture.example';
+  const url = origin + '/explore';
+  const observations = [];
+  const artifacts = [];
+  const links = [];
+  try {
+    await mkdir(dir);
+    for (const [part, tree, at] of [
+      ['before', '[e1] button "Filter"', '2026-12-29T12:00:00.000Z'],
+      ['after', '[e1] button "Filter"\n[e2] button "Apply"', '2026-12-29T12:00:02.000Z'],
+    ]) {
+      const observationId = 'ui_observation:map_' + part;
+      const screenshot = Buffer.from('image-' + part);
+      const snapshot = Buffer.from(JSON.stringify({ tree, text: '' }));
+      const screenshotPath = path.join(dir, part + '.png');
+      const snapshotPath = path.join(dir, part + '.snapshot.txt');
+      await writeFile(screenshotPath, screenshot);
+      await writeFile(snapshotPath, snapshot);
+      await writeFile(path.join(dir, part + '.json'), JSON.stringify({
+        sourceId: part, url, screenshotPath, snapshotPath,
+        screenshotSha256: sha(screenshot), snapshotSha256: sha(snapshot),
+      }));
+      const imageId = 'artifact:' + part + '_image';
+      const treeId = 'artifact:' + part + '_tree';
+      for (const [id, reference, digest, position] of [
+        [imageId, screenshotPath, sha(screenshot), 'screenshot'],
+        [treeId, snapshotPath, sha(snapshot), 'accessibility snapshot'],
+      ]) {
+        artifacts.push({ id, application: 'application:fixture', source: 'app_explorer',
+          reference, sha256: digest, availability: 'available' });
+        links.push({ in: observationId, out: id, position });
+      }
+      observations.push({ id: observationId, source_id: jobId + '/' + part,
+        address_shown: url, observed_at: at });
+    }
+    const receipt = Buffer.from(JSON.stringify({ status: 'performed', action: 'click',
+      interactionId: 'filter', beforeSourceId: 'before', url, resultUrl: url }));
+    const receiptPath = path.join(dir, 'filter.interaction.json');
+    await writeFile(receiptPath, receipt);
+    const interactionId = 'interaction_occurrence:map_filter';
+    const receiptId = 'artifact:filter_receipt';
+    artifacts.push({ id: receiptId, application: 'application:fixture', source: 'app_explorer',
+      reference: receiptPath, sha256: sha(receipt), availability: 'available' });
+    links.push({ in: interactionId, out: receiptId, position: '1',
+      content: { sha256: sha(receipt) } });
+    const interactions = [{ id: interactionId, source_id: jobId + '/filter',
+      before: observations[0].id, after: observations[1].id,
+      observed_at: '2026-12-29T12:00:01.000Z' }];
+    const config = { url: new URL('http://127.0.0.1:8000'), namespace: 'quest',
+      database: 'fixture', username: 'root', password: 'fixture',
+      applicationId: 'fixture', allowedOrigin: origin, evidenceRoot: root,
+      fetchImpl: async (_endpoint, request) => {
+        const result = request.body.includes('FROM captured_in') ? links : artifacts;
+        return { ok: true, json: async () => [{ status: 'OK', result }] };
+      } };
+    const result = await readControlLeads(config, observations, interactions);
+    assert.equal(result.status, 'verified_leads');
+    assert.equal(result.observationsVerified, 2);
+    assert.equal(result.routeCount, 1);
+    assert.equal(result.ambiguousInteractionCount, 1);
+    assert.equal(result.failures.count, 0);
+    assert.equal(result.unparsedCaptureCount, 0);
+    assert.ok(result.routes[0].controlCount >= 2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
