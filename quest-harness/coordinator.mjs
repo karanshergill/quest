@@ -56,8 +56,11 @@ actions. These are leads, not proof of safe action or completed effect. When a r
 has moreControls, use inspect_control_page(domain, routeKey, pageToken='start'),
 then delegate_control_page with its exact pageToken and a unique sliceId. Follow
 nextCursor to later verified control pages, inspecting the scope after each slice.
-A changed fingerprint requires restarting that route's pages. Never call the first
-twelve controls complete; a receipt-attributed attemptedControlKey is evidence of
+The cursor freezes scoped evidence at its cutoff. New captures are deferred: finish
+that bounded page sequence, then start a new snapshot only if needed. Restart only
+when evidence within the frozen snapshot changes or the scope changes; report any
+deferred-newer or truncated source window. Never call the first twelve controls
+complete; a receipt-attributed attemptedControlKey is evidence of
 an attempt only, while unattributed actions remain separate inconclusive leads.
 Do not rely only on the mapper's prose.
 The mapper owns browser discovery, actions, captures, and database enrichment. You have
@@ -420,7 +423,8 @@ export function createGoalControlCoordinatorExtension({
         unlinkedObservationSourceIds: [], unlinkedInteractionSourceIds: [],
         controlLeads: page.controls, ambiguousActions: page.ambiguousActions,
         controlPage: { pageToken: page.pageToken, nextCursor: page.nextCursor,
-          controlCount: page.controlCount, verification: page.verification },
+          snapshotCutoff: page.snapshotCutoff, controlCount: page.controlCount,
+          verification: page.verification },
       }];
       const job = { jobId, sliceId: args.sliceId, domain: args.domain,
         target: `https://${args.domain}/`, scope, caseIds: [],
