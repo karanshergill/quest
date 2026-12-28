@@ -96,12 +96,15 @@ test("writes one candidate with evidence links and returns verification summarie
   assert.match(bodies[1], /BEGIN;\nUPDATE ONLY application:app SET turn \+= 1/);
   assert.match(bodies[1], /INSERT RELATION IGNORE INTO captured_in/);
   assert.match(bodies[1], /INSERT RELATION IGNORE INTO supported_by/);
+  assert.match(bodies[1], new RegExp(`sha256: "${args.screenshotSha256}"`));
+  assert.match(bodies[1], new RegExp(`sha256: "${args.snapshotSha256}"`));
   assert.doesNotMatch(bodies[1], /standing_change|standing: "active"/);
 });
 
 test("a replay reuses the same records and does not overwrite an existing state", async () => {
   const { config, args } = await fixture();
   let saved;
+  let tampered = false;
   const batches = [];
   config.fetchImpl = async (_url, options) => {
     const body = options.body;
@@ -114,8 +117,9 @@ test("a replay reuses the same records and does not overwrite an existing state"
         [{ id: "screen:explore", application: "application:app" }],
         saved ? [{ id: saved.state, parent: "screen:explore", slug: args.stateSlug }] : [],
         saved ? [{ id: saved.observation, source_id: saved.sourceId, context: "observation_context:fixture", address_shown: args.url }] : [],
-        saved ? [{ id: saved.artifacts[0], reference: args.screenshotPath }] : [],
-        saved ? [{ id: saved.artifacts[1], reference: args.snapshotPath }] : [],
+        saved ? [{ id: saved.artifacts[0], reference: args.screenshotPath,
+          sha256: tampered ? "0".repeat(64) : args.screenshotSha256 }] : [],
+        saved ? [{ id: saved.artifacts[1], reference: args.snapshotPath, sha256: args.snapshotSha256 }] : [],
         saved ? [{ in: saved.observation, out: saved.artifacts[0] }] : [],
         saved ? [{ in: saved.observation, out: saved.artifacts[1] }] : [],
         saved ? [{ application: "application:app", source_id: config.jobId, context: "observation_context:fixture" }] : [],
@@ -134,6 +138,10 @@ test("a replay reuses the same records and does not overwrite an existing state"
   assert.equal(batches.length, 2);
   assert.doesNotMatch(batches[1], /INSERT IGNORE INTO ui_state/);
   assert.match(batches[1], /INSERT IGNORE INTO ui_observation/);
+  assert.match(batches[1], /WHERE sha256 = NONE RETURN NONE/);
+  tampered = true;
+  await assert.rejects(recordMapPresence(config, args), /different evidence SHA-256/);
+  assert.equal(batches.length, 2, "a changed stored digest must be rejected before a write");
 });
 
 test("read context is bounded and redacts personal labels", async () => {
