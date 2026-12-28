@@ -23,8 +23,8 @@ async function main() {
     path.join(os.homedir(), '.local/share/quest-harness/operator.json');
   const config = JSON.parse(await fs.readFile(operatorFile, 'utf8'));
   const caido = config.caido;
-  if (!caido?.url || !caido?.patFile || !caido?.projectKey) {
-    throw new Error('Private operator config needs caido.url, caido.patFile, and caido.projectKey');
+  if (!caido?.url || !caido?.patFile) {
+    throw new Error('Private operator config needs caido.url and caido.patFile');
   }
   const instance = new URL(caido.url);
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(instance.hostname) || instance.protocol !== 'http:') {
@@ -34,14 +34,25 @@ async function main() {
     (await fs.readFile(config.surreal.passwordFile, 'utf8')).trim();
   const pat = (await fs.readFile(caido.patFile, 'utf8')).trim();
   if (!pat) throw new Error('Caido PAT file is empty');
-  const { Client } = await import('@caido/sdk-client');
+  const [{ Client }, { gql }] = await Promise.all([
+    import('@caido/sdk-client'), import('@urql/core'),
+  ]);
   const cacheFile = caido.cacheFile ?? path.join(os.homedir(), '.local/share/quest-harness/caido-token.json');
   await fs.mkdir(path.dirname(cacheFile), { recursive: true, mode: 0o700 });
   process.umask(0o077);
   const client = new Client({ url: instance.href, auth: { pat, cache: { file: cacheFile } } });
   await client.connect();
+  // Verify the currently open project instead of trusting a typed project ID.
+  const current = await client.graphql.query(gql`
+    query QuestCurrentProject { currentProject { project { id } } }
+  `);
+  const projectKey = current.currentProject?.project?.id;
+  if (typeof projectKey !== 'string' || !projectKey ||
+      (caido.projectKey && String(caido.projectKey) !== projectKey)) {
+    throw new Error('Caido current project is missing or does not match private operator binding');
+  }
   const result = await importCaidoMetadata({
-    client, domain, projectKey: String(caido.projectKey),
+    client, domain, projectKey,
     instanceKey: String(caido.instanceKey ?? instance.origin),
     surreal: { ...config.surreal, password },
     evidenceRoot: config.browser.evidenceRoot,
