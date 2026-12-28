@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -67,7 +68,7 @@ function config(directory) {
   return {
     allowedOrigins: [origin], evidenceRoot: path.join(directory, 'evidence'), jobId: 'fixture-001',
     interceptor: { contextId, group,
-      authProbe: { url: `${origin}/profile?tab=location`, pathPrefix: '/profile', requiredText: 'Settings' } },
+      authProbe: { url: `${origin}/profile?tab=location`, pathPrefix: '/profile', requiredText: 'sEtTiNgS' } },
   };
 }
 
@@ -159,4 +160,112 @@ test('Interceptor JSON parser tolerates a trace prefix but requires a complete r
   assert.deepEqual(parseInterceptorJson('[1234abcd] → read\n{"success":true,"data":{"text":"Ready"}}'),
     { success: true, data: { text: 'Ready' } });
   assert.throws(() => parseInterceptorJson('not json'), /complete JSON/);
+});
+
+function autoInterceptor({ contexts = ['other-profile', 'matching-profile'], matching = ['matching-profile'] } = {}) {
+  const calls = [];
+  let managed;
+  const run = async (_executable, argv) => {
+    calls.push(argv);
+    const [verb, ...args] = argv;
+    if (verb === 'contexts') return contexts;
+    const context = argv[argv.indexOf('--context') + 1];
+    if (verb === 'tabs') return { success: true, data: [
+      ...(matching.includes(context) ? [{ id: 21, url: `${origin}/profile?tab=location`,
+        title: 'Existing tab', managed: false, group: null }] : []),
+      ...(managed?.context === context ? [managed] : []),
+    ] };
+    if (verb === 'open') {
+      const groupName = argv[argv.indexOf('--group') + 1];
+      managed = { id: 22, url: args[0], title: 'Explore', managed: true,
+        group: groupName, context };
+      return { success: true, data: { tabId: managed.id, url: managed.url } };
+    }
+    if (verb === 'read') return { success: true, data: { tree: '- button "Sign in"', text: 'Sign in' } };
+    if (verb === 'screenshot') {
+      await fs.writeFile(args[args.indexOf('--out') + 1], Buffer.from('guest-screenshot'));
+      return { filePath: args[args.indexOf('--out') + 1] };
+    }
+    throw new Error(`Unexpected auto-discovery command: ${verb}`);
+  };
+  return { run, calls };
+}
+
+test('domain-only Interceptor chooses the profile with an in-scope tab and keeps identity unknown', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'quest-interceptor-auto-'));
+  const mock = autoInterceptor();
+  const jobId = 'domain-only-001';
+  const extension = createInterceptorBrowserExtension({
+    allowedOrigins: [origin], evidenceRoot: path.join(directory, 'evidence'), jobId,
+    interceptor: {},
+  }, { run: mock.run });
+  try {
+    const listed = await invoke(extension, 'list_scoped_pages', {});
+    assert.deepEqual(listed.pages, []);
+    assert.deepEqual(listed.entryCandidates, [`${origin}/profile?tab=location`]);
+    assert.match(listed.note, /identity is unknown/);
+    const observed = await invoke(extension, 'observe_page', { sourceId: 'guest-entry', url: `${origin}/explore` });
+    assert.equal(observed.url, `${origin}/explore`);
+    assert.match(observed.preview, /Sign in/);
+    const expectedGroup = `quest_${createHash('sha256').update(jobId).digest('hex').slice(0, 20)}`;
+    const opened = mock.calls.find((call) => call[0] === 'open');
+    assert.equal(opened[1], `${origin}/explore`);
+    assert.equal(opened[opened.indexOf('--context') + 1], 'matching-profile');
+    assert.equal(opened[opened.indexOf('--group') + 1], expectedGroup);
+    assert.ok(mock.calls.every((call) => !call.includes('--any-tab')));
+    assert.equal(mock.calls.some((call) => call[0] === 'navigate'), false);
+  } finally {
+    await extension.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('domain-only Interceptor refuses ambiguous profile selection', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'quest-interceptor-ambiguous-'));
+  const mock = autoInterceptor({ matching: ['other-profile', 'matching-profile'] });
+  const extension = createInterceptorBrowserExtension({
+    allowedOrigins: [origin], evidenceRoot: path.join(directory, 'evidence'), jobId: 'ambiguous',
+    interceptor: {},
+  }, { run: mock.run });
+  try {
+    await assert.rejects(tool(extension, 'list_scoped_pages').execute({}), /Multiple Interceptor contexts have in-scope tabs/);
+    assert.equal(mock.calls.some((call) => call[0] === 'open'), false);
+  } finally {
+    await extension.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('domain-only Interceptor refuses multiple profiles when none has a scoped tab', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'quest-interceptor-no-match-'));
+  const mock = autoInterceptor({ matching: [] });
+  const extension = createInterceptorBrowserExtension({
+    allowedOrigins: [origin], evidenceRoot: path.join(directory, 'evidence'), jobId: 'no-match',
+    interceptor: {},
+  }, { run: mock.run });
+  try {
+    await assert.rejects(tool(extension, 'list_scoped_pages').execute({}), /Multiple Interceptor contexts are available without an in-scope tab/);
+    assert.equal(mock.calls.some((call) => call[0] === 'open'), false);
+  } finally {
+    await extension.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('domain-only Interceptor uses the sole connected context when no scoped tab is open', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'quest-interceptor-sole-'));
+  const mock = autoInterceptor({ contexts: ['sole-profile'], matching: [] });
+  const extension = createInterceptorBrowserExtension({
+    allowedOrigins: [origin], evidenceRoot: path.join(directory, 'evidence'), jobId: 'sole',
+    interceptor: {},
+  }, { run: mock.run });
+  try {
+    const observed = await invoke(extension, 'observe_page', { sourceId: 'entry', url: `${origin}/` });
+    assert.equal(observed.url, `${origin}/`);
+    const opened = mock.calls.find((call) => call[0] === 'open');
+    assert.equal(opened[opened.indexOf('--context') + 1], 'sole-profile');
+  } finally {
+    await extension.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 });
