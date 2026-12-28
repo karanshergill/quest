@@ -153,7 +153,7 @@ test('proxy metadata audit verifies exact origin and keeps transport leads separ
       rawOmitted: true, caidoRequestId: '123', observedAt: '2026-01-01T00:00:00Z',
       method: 'GET', status: 200, pathShape: '/:segment',
     };
-    const bytes = Buffer.from(JSON.stringify(metadata) + '\\n');
+    const bytes = Buffer.from(JSON.stringify(metadata) + '\n');
     await writeFile(filename, bytes);
     const artifacts = [{ id: 'artifact:caido_123', application: 'application:fixture',
       source: 'caido', artifact_type: 'traffic metadata',
