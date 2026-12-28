@@ -3,9 +3,9 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { obj } from "@earendil-works/pi-schema";
+import { obj, str } from "@earendil-works/pi-schema";
 import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, ToolResultEntry } from "@earendil-works/pi-durable";
-import { createCoordinatorExtension, createGoalCoordinatorExtension, runMappingGoal, validateGoal } from "../coordinator.mjs";
+import { createCoordinatorExtension, createGoalCoordinatorExtension, createGoalReviewerCoordinatorExtension, ReviewerJobDoc, runMappingGoal, validateGoal } from "../coordinator.mjs";
 import { createDynamicMapperExtension } from "../mapper-dynamic.mjs";
 
 test("coordinator delegates once to an isolated mapper conversation", async () => {
@@ -244,4 +244,81 @@ test('domain-only goal bootstraps from browser evidence and then maps its discov
   assert.equal(observed.delegations.length, 1);
   assert.match(observed.delegations[0].jobId, /\.entry-1$/);
   assert.match(result.answer, /one gap/i);
+});
+
+test('goal coordinator delegates one candidate to an isolated reviewer child', async () => {
+  const context = BACKGROUND_CONTEXT;
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const model = { provider: 'faux', modelId: faux.getModel().id };
+  const claimId = 'claim:map_presence_aaaaaaaaaaaaaaaaaaaaaaaa';
+  const evidenceId = 'ui_observation:map_aaaaaaaaaaaaaaaaaaaaaaaa';
+  const goal = validateGoal({ domains: ['fixture.example'] },
+    { allowedOrigins: ['https://fixture.example'] }, {}, 'fixture_review_goal');
+  const seen = [];
+  const candidateReader = async () => ({ claimStanding: { candidateClaimIds: [claimId] } });
+  const fixtureReview = defineExtension({ name: 'fixture-review-tools', tools: [
+    defineTool({ name: 'inspect_claim_evidence', description: 'Read verified fixture evidence',
+      parameters: obj({ claimId: str() }), replay: 'safe',
+      execute: async ({ claimId: requested }) => {
+        seen.push('inspect:' + requested);
+        return { output: [{ type: 'text', text: JSON.stringify({
+          claimId: requested, evidenceIds: [evidenceId],
+          previews: [{ evidenceId, snapshot: 'heading Home' }],
+        }) }] };
+      } }),
+    defineTool({ name: 'accept_observed_claim', description: 'Accept reviewed fixture evidence',
+      parameters: obj({ claimId: str() }), replay: 'safe',
+      execute: async ({ claimId: requested }) => {
+        seen.push('accept:' + requested);
+        return { output: [{ type: 'text', text: '{"standing":"active"}' }] };
+      } }),
+  ] });
+  const dynamic = createDynamicMapperExtension({
+    templateExtensions: [fixtureReview], buildExtensions: async (job) => {
+      assert.equal(job.domain, 'fixture.example');
+      assert.equal(job.claimId, claimId);
+      return [fixtureReview];
+    },
+    jobDoc: ReviewerJobDoc, extensionName: 'fixture-review-dynamic',
+  });
+  const coordinator = createGoalReviewerCoordinatorExtension({
+    goal, inventoryReader: candidateReader, scopeForDomain: async () => 'mapping_scope:fixture',
+    reviewerExtension: dynamic, reviewerModel: model, maxReviewsPerGoal: 1,
+  });
+  const registry = createRegistry();
+  registry.install(dynamic);
+  registry.install(coordinator);
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall('delegate_claim_review',
+      { domain: 'fixture.example', claimId })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('inspect_claim_evidence', { claimId })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('accept_observed_claim', { claimId })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('Accepted the narrow visible presence claim.')]),
+    fauxAssistantMessage([fauxText('Reviewer completed; one claim was accepted.')]),
+  ]);
+  const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+  try {
+    const root = await harness.root(context, {
+      agent: { model, extensions: [coordinator], instructions: 'Delegate a review.' },
+    });
+    const input = { type: 'input', content: 'Review the candidate.', requestId: 'fixture-review-1' };
+    const settled = await (await root.submit(input, context)).wait(context);
+    assert.equal(settled.status, 'done');
+    assert.deepEqual(seen, ['inspect:' + claimId, 'accept:' + claimId]);
+    const entries = await root.entries({}, 100, undefined, context);
+    const result = entries.items.find((entry) => ToolResultEntry.is(entry)
+      && entry.model?.[0]?.toolName === 'delegate_claim_review');
+    assert.ok(result);
+    const payload = JSON.parse(result.model[0].content.find((part) => part.type === 'text').text);
+    assert.equal(payload.claimId, claimId);
+    assert.equal(payload.status, 'done');
+    assert.ok(payload.reviewerConversationId);
+    assert.notEqual(payload.reviewerConversationId, root.id);
+    await (await root.submit(input, context)).wait(context);
+    assert.equal(seen.length, 2, 'replayed root input must not review twice');
+  } finally {
+    await harness.close(context);
+  }
 });
