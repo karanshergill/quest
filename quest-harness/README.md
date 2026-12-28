@@ -109,14 +109,16 @@ machine:
 node export-handoff.mjs --domain work.mercor.com --out /private/path/handoff.json
 ```
 
-The private JSON contains case and evidence IDs, safe route and tab keys,
-evidence-reached definitions and relations, claim standings, gap counts, and a
-SHA-256 verification result for each referenced artifact. It omits screenshot
-and snapshot bytes and does not assert completeness. The export flags legacy
-artifacts without stored digests and leaves `independentReview` as not
-performed. A fresh reviewer should compare the exported map with an
-independent coverage inventory and inspect the verified captures before
-accepting any candidate claim.
+The private JSON is an evidence index containing case and evidence IDs,
+safe route and tab keys, evidence-reached definitions and relations, claim
+standings, gap counts, artifact verification results, and missing-reference
+findings. Raw screenshots, snapshots, and receipts remain private under the
+operator's `evidenceRoot`; a fresh reviewer needs access to that directory
+to inspect the referenced captures. The JSON alone is not a portable copy of
+the evidence or a completeness claim. It flags legacy artifacts without
+stored digests and leaves `independentReview` as not performed. A reviewer
+should compare the exported map with an independent coverage inventory and
+inspect the verified captures before accepting any candidate claim.
 
 `mapper-review.mjs` exposes a separate constrained reviewer extension for
 observed presence and UI navigation claims. It is not automatically invoked
