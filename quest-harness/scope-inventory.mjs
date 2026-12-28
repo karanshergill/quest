@@ -97,7 +97,7 @@ function routeState(address, allowedOrigin) {
 }
 
 /** Build bounded control leads only from scoped, locally verified captures. */
-async function readControlLeads(config, observationRows, interactionRows) {
+export async function readControlLeads(config, observationRows, interactionRows) {
   if (!config.allowedOrigin || !path.isAbsolute(config.evidenceRoot ?? '')) {
     return { status: 'unavailable', reason: 'evidence_root_or_origin_missing',
       routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] } };
@@ -141,7 +141,7 @@ async function readControlLeads(config, observationRows, interactionRows) {
     byOccurrence.get(from).push(link);
   }
   const capture = (occurrenceId, position) => {
-    const matches = (byOccurrence.get(occurrenceId) ?? []).filter((row) => row.position === position);
+    const matches = (byOccurrence.get(occurrenceId) ?? []).filter((row) => String(row.position) === String(position));
     return matches.length === 1 ? { link: matches[0],
       artifact: byArtifact.get(idText(matches[0].out)) } : {};
   };
@@ -157,8 +157,9 @@ async function readControlLeads(config, observationRows, interactionRows) {
     return { evidenceId: idText(row.id), sourceId: row.source_id,
       beforeEvidenceId: idText(row.before), afterEvidenceId: idText(row.after),
       receiptPath: receipt.artifact?.reference,
-      receiptSha256: receipt.link?.content?.sha256 === receipt.artifact?.sha256 ?
-        receipt.artifact?.sha256 : null };
+      receiptSha256: receipt.link?.content?.sha256 && receipt.artifact?.sha256 &&
+        receipt.link.content.sha256 !== receipt.artifact.sha256 ? null :
+        receipt.artifact?.sha256 ?? receipt.link?.content?.sha256 ?? null };
   });
   let derived;
   try {
