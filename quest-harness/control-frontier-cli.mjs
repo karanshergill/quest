@@ -100,10 +100,12 @@ export async function readScopedControlFrontier(operator, domain, { maxControls 
       beforeEvidenceId: checked(row.before), afterEvidenceId: checked(row.after),
       receiptPath: receipt.path, receiptSha256: receipt.sha };
   });
-  return deriveControlFrontier({ origin: parsed.origin,
+  const frontier = await deriveControlFrontier({ origin: parsed.origin,
     evidenceRoot: operator.browser?.evidenceRoot,
     observations: observationInputs, interactions: interactionInputs,
     maxControls, controlAfterKey });
+  return { ...frontier, scopeId: `mapping_scope:${plan.scopeId}`,
+    contextId: `observation_context:${plan.contextId}` };
 }
 
 async function main() {
