@@ -143,7 +143,8 @@ export async function runReviewGoal(config, {
     const dispatches = async () => root.commit(async (tx) => {
       const state = await tx.doc(GoalDispatchDoc, root.id);
       return state.runId === goal.id ?
-        Object.values(state.slices ?? {}).filter((item) => item.claimId) : [];
+        Object.values(state.slices ?? {}).filter((item) => item.claimId)
+          .map((item) => ({ claimId: String(item.claimId) })) : [];
     }, context);
     let answer = '';
     let status = 'done';
