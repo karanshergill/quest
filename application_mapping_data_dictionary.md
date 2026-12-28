@@ -2710,3 +2710,7 @@ The six maps in these tests describe real behaviour. They were made from recorde
 | Moving a map | Export and import into another database, and the same questions again | Same records, same answers | yes |
 
 **Not tested:** other versions than 4.1.5, a server with distributed storage, programs in other languages than JavaScript, maps with more than 80,000 rows, and importers for your own sources. The maps above were written by programs made for these tests.
+
+## Coverage inventory extension
+
+application_mapping_coverage.surql defines coverage_case, fn::coverage_report, and fn::review_mapping. The case key is scope + source_id + context. A case holds application, area, label, status, human-readable context/evidence paths, typed observed_context/evidence_refs/map_records, reason, reviewer, and checked_at. artifact.sha256 holds the expected digest of its local file. The database function checks basic record presence and open cases; the read-only application_mapping_audit.py checks an independent inventory, same-context active claims and coverage/capture relations, artifact bytes, and a fresh blind-review receipt. Neither a zero check_map count nor a zero stored-gap count alone proves discovery. See application_mapping_coverage.md for status and acceptance semantics.

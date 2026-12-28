@@ -1045,3 +1045,7 @@ Actual application coverage can only be reported after application evidence has 
 ## Basis
 
 This document is a proposed design for a new database. Entity names, relationship names, and read-view names are design proposals, not claims about existing application integrations.
+
+## Independent coverage inventory
+
+Use the independent coverage_case inventory before treating a mapping run as complete. It records discovered surfaces and contexts even when the map has no corresponding feature. Query fn::review_mapping(application, scope) for coverage, Quest checklist gaps, and integrity counts separately. Its database readiness is preliminary. Run application_mapping_audit.py against an independently maintained inventory and local artifact bytes, then require a fresh reviewer to reconstruct the application from only the stored map and evidence. A route-level reconciliation cannot close deeper states, workflows, actors, or data contexts. Keep unknown and blocked cases explicit; see application_mapping_coverage.md.
