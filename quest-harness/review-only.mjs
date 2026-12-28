@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { AssistantEntry, createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { GoalRunDoc, ReviewerJobDoc, REVIEWER_INSTRUCTIONS, validateGoal,
+import { GoalRunDoc, GoalDispatchDoc, ReviewerJobDoc, REVIEWER_INSTRUCTIONS, validateGoal,
   createGoalReviewerCoordinatorExtension } from './coordinator.mjs';
 import { createDynamicMapperExtension } from './mapper-dynamic.mjs';
 import { createClaimReviewerExtension } from './mapper-review.mjs';
@@ -67,6 +67,7 @@ export async function runReviewGoal(config, {
   const resolve = (domain) => resolveScope({ ...config.surreal,
     allowedOrigins: [origin(domain)] }, domain);
   await Promise.all(scoped.domains.map(resolve));
+  let delegatedThisGoal = new Set();
   const inventoryReader = async (domain) => {
     const plan = await resolve(domain);
     const inventory = await readInventory({ ...config.surreal,
@@ -75,11 +76,13 @@ export async function runReviewGoal(config, {
     const decided = config.reviewRetryDecisions ? new Set() :
       await readDecisions(config.surreal, plan.applicationId, plan.scopeId);
     const candidates = inventory.claimStanding?.candidateClaimIds ?? [];
-    const eligible = candidates.filter((claimId) => !decided.has(claimId));
+    const eligible = candidates.filter((claimId) =>
+      !decided.has(claimId) && !delegatedThisGoal.has(claimId));
     return { ...inventory, claimStanding: { ...inventory.claimStanding,
       candidateClaimIds: eligible },
       reviewQueue: { eligible: eligible.length,
-        previouslyDecided: candidates.length - eligible.length,
+        previouslyDecided: candidates.filter((claimId) => decided.has(claimId)).length,
+        delegatedThisGoal: candidates.filter((claimId) => delegatedThisGoal.has(claimId)).length,
         candidatesTotal: candidates.length, existingEvidenceOnly: true } };
   };
   const template = { jobId: 'quest_template', domain: scoped.domains[0],
@@ -133,20 +136,54 @@ export async function runReviewGoal(config, {
     await root.configure({ model, extensions: [inspection, reviewer],
       instructions: INSTRUCTIONS, maxTurns: config.reviewCoordinatorMaxTurns ?? 60 }, context);
     harness.resume();
-    const settled = await (await root.submit({ type: 'input',
-      content: JSON.stringify({ domains: goal.domains, existingEvidenceOnly: true }),
-      requestId: 'quest-review-only:' + goal.id }, context)).wait(context);
+    const reviewBudget = config.maxReviewsPerGoal ?? 12;
+    if (!Number.isInteger(reviewBudget) || reviewBudget < 1 || reviewBudget > 100) {
+      throw new Error('maxReviewsPerGoal must be an integer from 1 to 100');
+    }
+    const dispatches = async () => root.commit(async (tx) => {
+      const state = await tx.doc(GoalDispatchDoc, root.id);
+      return state.runId === goal.id ?
+        Object.values(state.slices ?? {}).filter((item) => item.claimId) : [];
+    }, context);
     let answer = '';
-    if (settled.status === 'done' && settled.type === 'input' && settled.answer) {
-      answer = assistantText(await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context));
+    let status = 'done';
+    let idleRounds = 0;
+    let rounds = 0;
+    for (; rounds < reviewBudget + 2; rounds++) {
+      const prior = await dispatches();
+      delegatedThisGoal = new Set(prior.map((item) => item.claimId));
+      const pending = await Promise.all(goal.domains.map(inventoryReader));
+      const eligible = pending.reduce((sum, item) => sum + item.reviewQueue.eligible, 0);
+      if (!eligible || prior.length >= reviewBudget) break;
+      const input = rounds === 0 ?
+        JSON.stringify({ domains: goal.domains, existingEvidenceOnly: true,
+          reviewBudget, eligible }) :
+        'Continue reviewing existing scoped candidates. ' +
+          JSON.stringify({ domains: goal.domains, eligible, budgetRemaining: reviewBudget - prior.length,
+            alreadyDelegatedClaimIds: [...delegatedThisGoal].sort() }) +
+          '. Inspect the scope, choose a different eligible claim, delegate independent review, ' +
+          'and continue while budget and eligible candidates remain. No browser or mapper work.';
+      const settled = await (await root.submit({ type: 'input', content: input,
+        requestId: 'quest-review-only:' + goal.id + ':' + rounds }, context)).wait(context);
+      status = settled.status;
+      if (settled.status === 'done' && settled.type === 'input' && settled.answer) {
+        answer = assistantText(await root.commit((tx) =>
+          tx.entry(AssistantEntry, settled.answer), context));
+      }
+      if (status !== 'done') break;
+      const after = await dispatches();
+      delegatedThisGoal = new Set(after.map((item) => item.claimId));
+      idleRounds = after.length > prior.length ? 0 : idleRounds + 1;
+      if (idleRounds >= 2) break;
     }
     const inventories = await Promise.all(goal.domains.map(async (domain) =>
       ({ domain, inventory: await inventoryReader(domain) })));
-    if (settled.status === 'done') await root.commit(async (tx) => {
+    if (status === 'done') await root.commit(async (tx) => {
       const state = await tx.doc(GoalRunDoc, root.id);
       if (state.runId === goal.id) state.status = 'done';
     }, context);
-    return { status: settled.status, answer, runId: goal.id,
+    return { status, answer, runId: goal.id, rounds,
+      reviewsDelegated: delegatedThisGoal.size,
       coordinatorConversationId: root.id, inventories };
   } finally { await harness.close(context); }
 }
