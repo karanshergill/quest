@@ -1,0 +1,323 @@
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import { readFile, realpath, stat, mkdir, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { normalizeDomain, resolveDomainScope } from './mapper-bootstrap.mjs';
+import { readScopeInventory } from './scope-inventory.mjs';
+
+const RECORD = /^[a-z_][a-z0-9_]*:[A-Za-z0-9_]+$/;
+const SHA256 = /^[a-f0-9]{64}$/;
+const MAX = { cases: 1000, observations: 2000, interactions: 2000,
+  captures: 6000, artifacts: 6000, supports: 6000, claims: 3000,
+  covers: 6000, definitions: 1000, graph: 6000 };
+const first = (rows) => Array.isArray(rows) ? rows[0] : rows;
+const idText = (value) => typeof value === 'string' ? value :
+  value?.tb && value?.id !== undefined ? `${value.tb}:${value.id}` :
+  value?.id !== undefined ? idText(value.id) : String(value);
+const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+function id(value) {
+  const text = idText(value);
+  if (!RECORD.test(text)) throw new Error('Unsupported record ID in handoff export');
+  return text;
+}
+function scrub(value, max = 180) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/https?:\/\/[^\s)"']+/gi, '[url]')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+    .replace(/\b(?:\+?\d[\d ().-]{8,}\d)\b/g, '[phone]')
+    .replace(/\b(?:eyJ[A-Za-z0-9_-]+\.){2}[A-Za-z0-9_-]+\b/g, '[token]')
+    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[long value]').slice(0, max);
+}
+function safeRoute(address, origin) {
+  try {
+    const u = new URL(address);
+    if (u.origin !== origin) return null;
+    const segments = u.pathname.split('/').filter(Boolean);
+    const head = /^[a-z]{2,30}$/.test(segments[0] ?? '') ? segments[0] :
+      `:path_${hash(segments[0] ?? '').slice(0, 10)}`;
+    const route = segments.length === 0 ? '/' : segments.length === 1 ? `/${head}` :
+      `/${head}/:path_${hash(u.pathname).slice(0, 10)}`;
+    const rawTab = u.searchParams.get('tab');
+    const tab = rawTab && /^[a-z][a-z-]{0,39}$/.test(rawTab) ? rawTab : '';
+    return route + (tab ? `?tab=${tab}` : '');
+  } catch { return null; }
+}
+function sortedIds(items) { return [...new Set(items.map(id))].sort(); }
+function checkedRows(rows, label, max) {
+  if (!Array.isArray(rows) || rows.length > max) throw new Error(`${label} is malformed or exceeds ${max} rows`);
+  return rows;
+}
+function queryConfig(raw) {
+  const url = new URL(raw.url ?? 'http://127.0.0.1:8000');
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('SurrealDB endpoint must use HTTP(S)');
+  for (const key of ['namespace', 'database', 'username', 'password']) {
+    if (typeof raw[key] !== 'string' || !raw[key]) throw new Error(`Missing ${key}`);
+  }
+  return { ...raw, url, fetchImpl: raw.fetchImpl ?? fetch };
+}
+async function sql(config, statement) {
+  const endpoint = new URL('sql', config.url.href.endsWith('/') ? config.url : `${config.url.href}/`);
+  const response = await config.fetchImpl(endpoint, { method: 'POST', headers: {
+    Authorization: `Basic ${Buffer.from(`${config.username}:${config.password}`).toString('base64')}`,
+    'Surreal-NS': config.namespace, 'Surreal-DB': config.database,
+    Accept: 'application/json', 'Content-Type': 'text/plain',
+  }, body: statement });
+  if (!response.ok) throw new Error(`SurrealDB HTTP ${response.status}`);
+  const results = await response.json();
+  if (!Array.isArray(results) || results.some((item) => item.status !== 'OK')) {
+    throw new Error('SurrealDB rejected a read-only handoff query');
+  }
+  return results.map((item) => item.result);
+}
+async function select(config, statement, name, max) {
+  const [rows] = await sql(config, `${statement} LIMIT ${max + 1};`);
+  return checkedRows(rows, name, max);
+}
+async function selectByIds(config, table, fields, field, ids, name, max) {
+  if (!ids.length) return [];
+  const result = [];
+  for (let offset = 0; offset < ids.length; offset += 200) {
+    const chunk = ids.slice(offset, offset + 200);
+    const rows = await select(config,
+      `SELECT ${fields} FROM ${table} WHERE ${field} IN [${chunk.join(',')}]`, name, max);
+    result.push(...rows);
+    if (result.length > max) throw new Error(`${name} exceeds ${max} rows`);
+  }
+  return result;
+}
+function safeRelative(relative) {
+  return relative.split(path.sep).every((part) =>
+    /^[A-Za-z0-9._-]{1,160}$/.test(part) && !part.includes('@'));
+}
+
+/** Verify bytes without embedding the screenshot, snapshot, or receipt in the export. */
+export async function artifactManifest(artifacts, captureRows, evidenceRoot) {
+  if (!path.isAbsolute(evidenceRoot)) throw new Error('evidenceRoot must be absolute');
+  const root = await realpath(evidenceRoot);
+  const captureByArtifact = new Map();
+  for (const row of captureRows) {
+    const target = id(row.out);
+    if (!captureByArtifact.has(target)) captureByArtifact.set(target, []);
+    captureByArtifact.get(target).push(row);
+  }
+  const manifest = [];
+  for (const artifact of [...artifacts].sort((a, b) => id(a.id).localeCompare(id(b.id)))) {
+    const artifactId = id(artifact.id);
+    const linkDigests = [...new Set((captureByArtifact.get(artifactId) ?? [])
+      .map((row) => row.content?.sha256).filter((value) => SHA256.test(value ?? '')))];
+    const dbDigest = SHA256.test(artifact.sha256 ?? '') ? artifact.sha256 : null;
+    const expected = dbDigest ?? (linkDigests.length === 1 ? linkDigests[0] : null);
+    let relativePath = null;
+    let actualSha256 = null;
+    let status = dbDigest || linkDigests.length === 1 ? 'missing_file' : 'missing_digest';
+    try {
+      if (!path.isAbsolute(artifact.reference ?? '')) throw new Error('outside');
+      const file = await realpath(artifact.reference);
+      const relative = path.relative(root, file);
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative) ||
+          !safeRelative(relative)) throw new Error('outside');
+      relativePath = relative.split(path.sep).join('/');
+      if (!(await stat(file)).isFile()) throw new Error('missing');
+      actualSha256 = hash(await readFile(file));
+      status = !expected ? 'missing_digest' :
+        linkDigests.some((value) => value !== expected) ? 'conflicting_digest' :
+        actualSha256 === expected ? 'verified' : 'hash_mismatch';
+    } catch (error) {
+      status = error.message === 'outside' ? 'outside_root_or_unsafe_path' :
+        error.code === 'ENOENT' ? 'missing_file' : status;
+    }
+    manifest.push({ id: artifactId, relativePath, expectedSha256: expected,
+      actualSha256, dbDigestPresent: Boolean(dbDigest), status,
+      captureIds: sortedIds((captureByArtifact.get(artifactId) ?? []).map((row) => row.in)) });
+  }
+  return manifest;
+}
+
+/** Pure assembly is useful for a browser-free independent reviewer and tests. */
+export async function assembleHandoff({ origin, plan, inventory, rows, evidenceRoot }) {
+  const cases = checkedRows(rows.cases, 'cases', MAX.cases).map((item) => ({
+    id: id(item.id), sourceId: scrub(item.source_id, 160), area: scrub(item.area, 100),
+    label: scrub(item.label), context: scrub(item.context, 100), status: scrub(item.status, 40),
+    observedContext: item.observed_context ? id(item.observed_context) : null,
+    evidenceRefs: sortedIds(item.evidence_refs ?? []),
+    mapRecords: sortedIds(item.map_records ?? []),
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  const linked = new Set(cases.flatMap((item) => item.evidenceRefs));
+  const observations = checkedRows(rows.observations, 'observations', MAX.observations).map((item) => ({
+    id: id(item.id), sourceId: scrub(item.source_id, 160),
+    routeKey: safeRoute(item.address_shown, origin), observedAt: item.observed_at ?? null,
+    linkedToCase: linked.has(id(item.id)),
+  })).filter((item) => item.routeKey).sort((a, b) => a.id.localeCompare(b.id));
+  const observationIds = new Set(observations.map((item) => item.id));
+  const interactions = checkedRows(rows.interactions, 'interactions', MAX.interactions).map((item) => ({
+    id: id(item.id), sourceId: scrub(item.source_id, 160),
+    summary: scrub(item.summary), before: id(item.before), after: id(item.after),
+    observedAt: item.observed_at ?? null, linkedToCase: linked.has(id(item.id)),
+  })).filter((item) => observationIds.has(item.before) || observationIds.has(item.after))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const interactionIds = new Set(interactions.map((item) => item.id));
+  const captures = checkedRows(rows.captures, 'capture links', MAX.captures)
+    .map((item) => ({ id: id(item.id), in: id(item.in), out: id(item.out),
+      position: scrub(String(item.position ?? ''), 80),
+      content: item.content?.sha256 && SHA256.test(item.content.sha256) ?
+        { sha256: item.content.sha256 } : null,
+    })).sort((a, b) => a.id.localeCompare(b.id));
+  const artifacts = await artifactManifest(checkedRows(rows.artifacts, 'artifacts', MAX.artifacts),
+    captures, evidenceRoot);
+  const supporting = checkedRows(rows.supports, 'support links', MAX.supports)
+    .map((item) => ({ claim: id(item.in), evidence: id(item.out) }))
+    .filter((item) => observationIds.has(item.evidence) || interactionIds.has(item.evidence))
+    .sort((a, b) => a.claim.localeCompare(b.claim) || a.evidence.localeCompare(b.evidence));
+  const supportByClaim = new Map();
+  for (const edge of supporting) {
+    if (!supportByClaim.has(edge.claim)) supportByClaim.set(edge.claim, []);
+    supportByClaim.get(edge.claim).push(edge.evidence);
+  }
+  const coversByClaim = new Map();
+  for (const edge of checkedRows(rows.covers, 'cover links', MAX.covers)) {
+    const claim = id(edge.in);
+    if (!coversByClaim.has(claim)) coversByClaim.set(claim, []);
+    coversByClaim.get(claim).push({ record: id(edge.out),
+      values: Array.isArray(edge.values) ? edge.values.map((v) => scrub(v, 80)).sort() : scrub(edge.values, 80) });
+  }
+  const claims = checkedRows(rows.claims, 'claims', MAX.claims).map((item) => ({
+    id: id(item.id), standing: scrub(item.standing, 40), basis: scrub(item.basis, 40),
+    source: scrub(item.source, 60), evidenceRefs: sortedIds(supportByClaim.get(id(item.id)) ?? []),
+    covers: (coversByClaim.get(id(item.id)) ?? []).sort((a, b) => a.record.localeCompare(b.record)),
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  // An application may also contain older or manually seeded definitions.
+  // Include only nodes reached by this scope's cases or evidence-backed claims.
+  const relevant = new Set([...cases.flatMap((item) => item.mapRecords),
+    ...claims.flatMap((item) => item.covers.map((cover) => cover.record))]);
+  const graph = {};
+  for (const table of ['instanceOf', 'hasScreen', 'offers', 'leadsTo']) {
+    graph[table] = checkedRows(rows[table] ?? [], table, MAX.graph)
+      .filter((item) => relevant.has(id(item.id)))
+      .map((item) => ({ id: id(item.id), in: id(item.in), out: id(item.out),
+        ...(item.cause ? { cause: id(item.cause) } : {}),
+      })).sort((a, b) => a.id.localeCompare(b.id));
+    for (const edge of graph[table]) {
+      relevant.add(edge.in); relevant.add(edge.out);
+      if (edge.cause) relevant.add(edge.cause);
+    }
+  }
+  for (const state of checkedRows(rows.states ?? [], 'states', MAX.definitions)) {
+    if (relevant.has(id(state.id))) relevant.add(id(state.parent));
+  }
+  const definitions = {};
+  for (const table of ['features', 'screens', 'states', 'actions']) {
+    definitions[table] = checkedRows(rows[table] ?? [], table, MAX.definitions)
+      .filter((item) => relevant.has(id(item.id))).map((item) => ({
+      id: id(item.id), slug: scrub(item.slug, 80), name: scrub(item.name),
+      ...(item.parent ? { parent: id(item.parent) } : {}),
+      ...(item.purpose ? { purpose: scrub(item.purpose, 240) } : {}),
+    })).sort((a, b) => a.id.localeCompare(b.id));
+  }
+  const document = {
+    format: 'quest.black-box.handoff.v1', domain: new URL(origin).hostname,
+    origin, application: `application:${plan.applicationId}`,
+    environment: `environment:${plan.environmentId}`,
+    context: `observation_context:${plan.contextId}`,
+    scope: `mapping_scope:${plan.scopeId}`,
+    boundary: { identity: 'unknown unless independently verified',
+      otherRoles: 'not observed in this context', proxyContracts: 'not exported',
+      completeness: 'not asserted', definitions: 'scoped evidence or case linked only' },
+    inventory: { total: cases.length, counts: inventory.counts,
+      coverage: inventory.coverage, checkMap: inventory.checkMap,
+      gaps: inventory.gaps, claimStanding: inventory.claimStanding,
+      frontier: inventory.frontier, cases },
+    definitions, graph, observations, interactions, captures, artifacts, claims,
+    audit: {
+      linkedObservations: observations.filter((item) => item.linkedToCase).length,
+      unlinkedObservations: observations.filter((item) => !item.linkedToCase).length,
+      linkedInteractions: interactions.filter((item) => item.linkedToCase).length,
+      unlinkedInteractions: interactions.filter((item) => !item.linkedToCase).length,
+      artifactStatus: Object.fromEntries(['verified', 'missing_digest', 'missing_file',
+        'hash_mismatch', 'conflicting_digest', 'outside_root_or_unsafe_path']
+        .map((status) => [status, artifacts.filter((item) => item.status === status).length])),
+      independentReview: 'not performed',
+    },
+  };
+  return { ...document, fingerprintSha256: hash(JSON.stringify(document)) };
+}
+
+/** Read-only export from one exact domain's autonomous scope. */
+export async function exportHandoff(operator, domain, { resolveScope = resolveDomainScope,
+  inventoryReader = readScopeInventory } = {}) {
+  const parsed = normalizeDomain(domain);
+  const config = queryConfig(operator.surreal ?? {});
+  const evidenceRoot = operator.browser?.evidenceRoot;
+  if (!evidenceRoot || !path.isAbsolute(evidenceRoot)) throw new Error('Private absolute evidenceRoot is required');
+  const plan = await resolveScope({ ...config, allowedOrigins: [parsed.origin] }, parsed.hostname);
+  if (plan.bootstrapNeeded) throw new Error('No materialized autonomous scope for this domain');
+  const application = id(`application:${plan.applicationId}`);
+  const scope = id(`mapping_scope:${plan.scopeId}`);
+  const context = id(`observation_context:${plan.contextId}`);
+  const inventory = await inventoryReader({ ...config, applicationId: plan.applicationId,
+    contextId: plan.contextId, scopeId: plan.scopeId, allowedOrigin: parsed.origin });
+  const [cases, observations, interactions, features, screens, states, actions] = await Promise.all([
+    select(config, `SELECT id, source_id, area, label, context, status, observed_context, evidence_refs, map_records FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id`, 'cases', MAX.cases),
+    select(config, `SELECT id, source_id, address_shown, observed_at FROM ui_observation WHERE context = ${context} ORDER BY observed_at`, 'observations', MAX.observations),
+    select(config, `SELECT id, source_id, summary, before, after, observed_at FROM interaction_occurrence WHERE context = ${context} ORDER BY observed_at`, 'interactions', MAX.interactions),
+    select(config, `SELECT id, slug, name, purpose FROM feature WHERE application = ${application}`, 'features', MAX.definitions),
+    select(config, `SELECT id, slug, name FROM screen WHERE application = ${application}`, 'screens', MAX.definitions),
+    select(config, `SELECT id, parent, slug, name FROM ui_state WHERE application = ${application}`, 'states', MAX.definitions),
+    select(config, `SELECT id, slug, name FROM action WHERE application = ${application}`, 'actions', MAX.definitions),
+  ]);
+  const scopedObservations = observations.filter((item) => safeRoute(item.address_shown, parsed.origin));
+  const scopedObservationIds = new Set(scopedObservations.map((item) => id(item.id)));
+  const scopedInteractions = interactions.filter((item) =>
+    scopedObservationIds.has(id(item.before)) || scopedObservationIds.has(id(item.after)));
+  const evidenceIds = sortedIds([...scopedObservations, ...scopedInteractions].map((item) => item.id));
+  const stateIds = sortedIds(states.map((item) => item.id));
+  const featureIds = sortedIds(features.map((item) => item.id));
+  const [captures, supports, instanceOf, hasScreen, offers, leadsTo] = await Promise.all([
+    selectByIds(config, 'captured_in', 'id, in, out, position, content', 'in', evidenceIds, 'captures', MAX.captures),
+    selectByIds(config, 'supported_by', 'in, out', 'out', evidenceIds, 'supports', MAX.supports),
+    selectByIds(config, 'instance_of', 'id, in, out', 'in', evidenceIds, 'instanceOf', MAX.graph),
+    selectByIds(config, 'has_screen', 'id, in, out', 'in', featureIds, 'hasScreen', MAX.graph),
+    selectByIds(config, 'offers', 'id, in, out', 'in', stateIds, 'offers', MAX.graph),
+    selectByIds(config, 'leads_to', 'id, in, out, cause', 'in', stateIds, 'leadsTo', MAX.graph),
+  ]);
+  const artifactIds = sortedIds(captures.map((item) => item.out));
+  const claimIds = sortedIds(supports.map((item) => item.in));
+  const [artifacts, claims, covers] = await Promise.all([
+    selectByIds(config, 'artifact', 'id, application, reference, sha256, availability', 'id', artifactIds, 'artifacts', MAX.artifacts),
+    selectByIds(config, 'claim', 'id, application, standing, basis, source', 'id', claimIds, 'claims', MAX.claims),
+    selectByIds(config, 'covers', 'id, in, out, values', 'in', claimIds, 'covers', MAX.covers),
+  ]);
+  if (artifacts.some((item) => id(item.application) !== application)) throw new Error('Foreign artifact in scoped evidence');
+  if (claims.some((item) => id(item.application) !== application)) throw new Error('Foreign claim in scoped evidence');
+  return assembleHandoff({ origin: parsed.origin, plan, inventory, evidenceRoot,
+    rows: { cases, observations: scopedObservations, interactions: scopedInteractions,
+      captures, artifacts, supports, claims,
+      covers, features, screens, states, actions, instanceOf, hasScreen, offers, leadsTo } });
+}
+
+async function main() {
+  if (process.argv[2] !== '--domain' || !process.argv[3] || process.argv[4] !== '--out' ||
+      !process.argv[5] || process.argv.length !== 6) {
+    throw new Error('Usage: node export-handoff.mjs --domain exact.example --out /private/handoff.json');
+  }
+  const operatorPath = process.env.QUEST_OPERATOR_CONFIG ??
+    path.join(homedir(), '.local', 'share', 'quest-harness', 'operator.json');
+  const operator = JSON.parse(await readFile(operatorPath, 'utf8'));
+  operator.surreal.password = operator.surreal.password ??
+    (operator.surreal.passwordFile ? (await readFile(operator.surreal.passwordFile, 'utf8')).trim() :
+      process.env.QUEST_SURREAL_PASSWORD);
+  const result = await exportHandoff(operator, process.argv[3]);
+  const destination = path.resolve(process.argv[5]);
+  await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+  await writeFile(destination, JSON.stringify(result, null, 2) + '\n', { mode: 0o600 });
+  process.stdout.write(JSON.stringify({ destination, fingerprintSha256: result.fingerprintSha256,
+    cases: result.inventory.total, artifactStatus: result.audit.artifactStatus,
+    independentReview: result.audit.independentReview }) + '\n');
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => { process.stderr.write(`Quest export: ${error.message}\n`); process.exitCode = 1; });
+}
