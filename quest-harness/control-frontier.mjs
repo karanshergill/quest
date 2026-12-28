@@ -52,7 +52,10 @@ export function controlsFromSnapshot(snapshot, limit = 300) {
   }
   function lines(text) {
     for (const line of text.split('\n')) {
-      const match = /^\s*-\s*(button|link|tab|menuitem|checkbox|radio|switch|combobox|textbox|searchbox)\b(?:\s+"([^"]*)"|:\s*([^\[]+))?(.*)$/i.exec(line);
+      // Interceptor's `read --full` tree uses indented `[e17] button "Name"`
+      // lines. Playwright's ariaSnapshot uses `- button "Name"` instead.
+      // The short-lived ref is never used as a durable control identity.
+      const match = /^\s*(?:-\s*|\[e\d+(?:_\d+)?\]\s*)?(button|link|tab|menuitem|checkbox|radio|switch|combobox|textbox|searchbox)\b(?:\s+"([^"]*)"|:\s*([^\[]+))?(.*)$/i.exec(line);
       if (match) add(match[1].toLowerCase(), match[2] ?? match[3] ?? '',
         /\bdisabled\b|\baria-disabled\s*=\s*true\b/i.test(match[4] ?? ''));
     }
