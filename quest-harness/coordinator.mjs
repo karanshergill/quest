@@ -1,5 +1,5 @@
 import { readFile, mkdir } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,7 @@ import { createCaseProgressExtension } from "./mapper-case.mjs";
 import { createGoalInventoryExtension, readScopeInventory } from "./scope-inventory.mjs";
 import { createDynamicMapperExtension, MapperJobDoc } from "./mapper-dynamic.mjs";
 import { createBootstrapExtension, resolveDomainScope } from "./mapper-bootstrap.mjs";
+import { createClaimReviewerExtension } from "./mapper-review.mjs";
 
 export const COORDINATOR_INSTRUCTIONS = `You are the Quest mapping coordinator.
 Delegate bounded mapping work with delegate_mapping. The mapper owns browsing, captures,
@@ -62,7 +63,30 @@ remain unresolved. If frontier.truncated or frontier.moreStates is true, state t
 this read-only frontier is incomplete and do not claim complete application coverage. Report the inventory
 denominator, distinct state coverage, raw and
 linked evidence counts, claim standing, exact unresolved cases and residual frontier,
-and what a fresh reviewer can and cannot infer.`;
+and what a fresh reviewer can and cannot infer. Once mapping reaches a safe stopping
+point, choose case-linked candidateClaimIds from the inspected scope for independent
+review, up to the review budget. After each review, inspect the scope again. A failed
+or inconclusive review remains candidate; do not retry it in this goal. Report
+accepted and remaining candidates.`;
+
+export const REVIEWER_INSTRUCTIONS = `You are an independent Quest evidence reviewer.
+You receive one candidate claim ID and a domain. Call inspect_claim_evidence to read
+the exact linked occurrence, verified artifact bytes, visible snapshot excerpts and,
+for navigation, the before/action/after receipt. Inspect every observation preview
+and its definition before deciding. Only accept when the narrow existence or visible
+UI navigation assertion is directly supported. Supply one concrete visible quote per
+observation, all reviewed evidence IDs, and a reason that names the supported fact.
+If an artifact is missing a digest, a preview omits the needed fact, or the UI change
+is ambiguous, leave the claim candidate and report the precise reason. Do not infer
+account identity, permissions, persistence, hidden effects, or business outcomes.
+You have no browser or mapper authoring tools. Report the claim ID, decision and
+evidence IDs without credentials or personal values.`;
+
+export const ReviewerJobDoc = defineDoc({
+  kind: 'quest.reviewer-job', version: 1, scope: 'conversation', history: 'latest',
+  fork: 'initial', checkpointWhen: () => false,
+  initial: () => ({ job: null }),
+});
 
 export const MAPPER_INSTRUCTIONS = `You are the Quest mapper. Work only within the delegated
 domain, observation context, and case queue. For a map slice, first call read_map_context
@@ -130,13 +154,13 @@ export const GoalDispatchDoc = defineDoc({
 });
 
 async function dispatchMapper(job, api, context, {
-  mapperExtensions, mapperModel, mapperInstructions, mapperMaxTurns, durableJob = false,
+  mapperExtensions, mapperModel, mapperInstructions, mapperMaxTurns, durableJob = false, jobDoc = null, kind = 'mapper',
 }) {
   const childId = await api.commit(async (tx) => {
     const existing = (await tx.scanConversations({ ownerTaskId: api.taskId }, 1)).items[0];
     if (existing) return existing.id;
     const child = await tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } });
-    if (durableJob) (await tx.doc(MapperJobDoc, child.id)).job = job;
+    if (durableJob || jobDoc) (await tx.doc(jobDoc ?? MapperJobDoc, child.id)).job = job;
     await configure(tx, child.id, {
       model: mapperModel, extensions: mapperExtensions,
       instructions: mapperInstructions, maxTurns: mapperMaxTurns,
@@ -156,7 +180,8 @@ async function dispatchMapper(job, api, context, {
   }
   return {
     output: [{ type: "text", text: JSON.stringify({
-      jobId: job.jobId, sliceId: job.sliceId ?? null, mapperConversationId: childId,
+      jobId: job.jobId, sliceId: job.sliceId ?? null, claimId: job.claimId ?? null,
+      [kind + 'ConversationId']: childId,
       status: settled.status, report,
     }) }],
   };
@@ -292,6 +317,59 @@ export function createGoalCoordinatorExtension({
   return defineExtension({ name: 'quest-goal-coordinator', tools: [delegate] });
 }
 
+/** The coordinator can dispatch only case-linked candidates from a fresh scoped read. */
+export function createGoalReviewerCoordinatorExtension({
+  goal, inventoryReader, scopeForDomain, reviewerExtension, reviewerModel,
+  reviewerInstructions = REVIEWER_INSTRUCTIONS, reviewerMaxTurns = 8,
+  maxReviewsPerGoal = 12,
+}) {
+  if (!reviewerExtension || !reviewerModel || typeof inventoryReader !== 'function') {
+    throw new Error('Reviewer child, model and scoped inventory reader are required');
+  }
+  const review = defineTool({
+    name: 'delegate_claim_review',
+    description: 'Spawn an independent evidence reviewer for one case-linked candidate observed claim. It has no browser or mapper tools.',
+    parameters: obj({ domain: str({ minLength: 1 }), claimId: str({ minLength: 1 }) }),
+    replay: 'safe',
+    execute: async (args, api, context) => {
+      if (!goal.domains.includes(args.domain)) throw new Error('Domain is outside the declared goal');
+      if (!/^claim:map_(?:presence|transition)_[a-f0-9]{24}$/.test(args.claimId)) {
+        throw new Error('Only narrow mapper claims can be reviewed');
+      }
+      const inventory = await inventoryReader(args.domain);
+      if (!(inventory.claimStanding?.candidateClaimIds ?? []).includes(args.claimId)) {
+        throw new Error('Claim is not a case-linked candidate in the current scope');
+      }
+      const scope = scopeForDomain ? await scopeForDomain(args.domain) : goal.scope;
+      if (!scope) throw new Error('Domain has no resolved mapping scope');
+      const key = 'review:' + args.domain + ':' + args.claimId;
+      const jobId = goal.id + '.review_' +
+        createHash('sha256').update(key).digest('hex').slice(0, 20);
+      const job = { jobId, domain: args.domain, claimId: args.claimId,
+        target: `https://${args.domain}/`, scope, caseIds: [] };
+      await api.commit(async (tx) => {
+        const state = await tx.doc(GoalDispatchDoc, api.conversationId);
+        if (state.runId !== goal.id) { state.runId = goal.id; state.slices = {}; }
+        const previous = state.slices[key];
+        if (previous && previous.taskId !== api.taskId) {
+          throw new Error('Claim has already been delegated for review in this goal');
+        }
+        const count = Object.keys(state.slices).filter((item) => item.startsWith('review:')).length;
+        if (!previous && count >= maxReviewsPerGoal) {
+          throw new Error('Review budget reached; report remaining candidates for a later goal');
+        }
+        state.slices[key] = { taskId: api.taskId, domain: args.domain, claimId: args.claimId, jobId };
+      }, context);
+      return dispatchMapper(job, api, context, {
+        mapperExtensions: [reviewerExtension], mapperModel: reviewerModel,
+        mapperInstructions: reviewerInstructions, mapperMaxTurns: reviewerMaxTurns,
+        jobDoc: ReviewerJobDoc, kind: 'reviewer',
+      });
+    },
+  });
+  return defineExtension({ name: 'quest-goal-review-coordinator', tools: [review] });
+}
+
 export function validateJob(job, browser) {
   if (!job || typeof job.id !== "string" || !job.id.trim()) throw new Error("job.id is required");
   if (!job.target || !job.scope || !Array.isArray(job.caseIds)) {
@@ -378,6 +456,7 @@ ${JSON.stringify(job)}`;
 export async function runMappingGoal(config, {
   models, storage, resolveScope = resolveDomainScope,
   readInventory = readScopeInventory, mapperExtensionsForJob,
+  reviewerExtensionsForJob,
 } = {}) {
   const context = BACKGROUND_CONTEXT;
   const goalInput = config.goal ?? { domains: config.domains };
@@ -424,9 +503,22 @@ export async function runMappingGoal(config, {
   const dynamic = createDynamicMapperExtension({
     templateExtensions: await buildMapper(templateJob), buildExtensions: buildMapper,
   });
+  const buildReviewer = async (job) => {
+    const resolved = await resolve(job.domain);
+    if (reviewerExtensionsForJob) return reviewerExtensionsForJob(job, resolved);
+    return [createClaimReviewerExtension({ ...config.surreal,
+      applicationId: resolved.applicationId, contextId: resolved.contextId,
+      scopeId: resolved.scopeId, evidenceRoot,
+      allowedOrigin: domainOrigin(job.domain) })];
+  };
+  const reviewerDynamic = createDynamicMapperExtension({
+    templateExtensions: await buildReviewer(templateJob), buildExtensions: buildReviewer,
+    jobDoc: ReviewerJobDoc, extensionName: 'quest-reviewer-dynamic',
+  });
   const inspection = createGoalInventoryExtension(scoped.domains, inventoryReader);
   const registry = createRegistry();
   registry.install(dynamic);
+  registry.install(reviewerDynamic);
   registry.install(inspection);
   const storageFile = config.storageFile
     ?? path.join(homedir(), '.local', 'share', 'quest-harness', 'goal-agent.sqlite');
@@ -455,8 +547,14 @@ export async function runMappingGoal(config, {
       maxCasesPerSlice: config.maxCasesPerSlice ?? 4,
       maxFocusStatesPerSlice: config.maxFocusStatesPerSlice ?? 3,
     });
+    const reviewerCoordinator = createGoalReviewerCoordinatorExtension({
+      goal, inventoryReader, scopeForDomain, reviewerExtension: reviewerDynamic,
+      reviewerModel: mapperModel, reviewerMaxTurns: config.reviewerMaxTurns ?? 8,
+      maxReviewsPerGoal: config.maxReviewsPerGoal ?? 12,
+    });
     registry.install(coordinator);
-    await root.configure({ model: mapperModel, extensions: [inspection, coordinator],
+    registry.install(reviewerCoordinator);
+    await root.configure({ model: mapperModel, extensions: [inspection, coordinator, reviewerCoordinator],
       instructions: GOAL_COORDINATOR_INSTRUCTIONS,
       maxTurns: config.coordinatorMaxTurns ?? 100 }, context);
     harness.resume();
