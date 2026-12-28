@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { readMapContext, recordMapPresence } from "../mapper-db.mjs";
+
+const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+async function fixture() {
+  const dir = await mkdtemp(path.join(tmpdir(), "quest-mapper-"));
+  const evidenceRoot = path.join(dir, "evidence");
+  await mkdir(evidenceRoot);
+  const screenshotPath = path.join(evidenceRoot, "view.png");
+  const snapshotPath = path.join(evidenceRoot, "view.txt");
+  await writeFile(screenshotPath, "fixture screenshot");
+  await writeFile(snapshotPath, "fixture accessibility tree");
+  return {
+    dir,
+    config: {
+      url: "http://127.0.0.1:8000",
+      namespace: "quest",
+      database: "fixture",
+      username: "root",
+      password: "fixture-only",
+      applicationId: "app",
+      contextId: "fixture",
+      scopeId: "fixture",
+      jobId: "job-1",
+      evidenceRoot,
+      allowedOrigin: "https://example.invalid",
+    },
+    args: {
+      sourceId: "view-1",
+      url: "https://example.invalid/explore",
+      title: "Explore",
+      capturedAt: new Date().toISOString(),
+      screenshotPath,
+      screenshotSha256: sha("fixture screenshot"),
+      snapshotPath,
+      snapshotSha256: sha("fixture accessibility tree"),
+      stateSlug: "explore-project",
+      stateName: "Project listing",
+      screenId: "explore",
+    },
+  };
+}
+
+test("rejects changed or out-of-root evidence before a database write", async () => {
+  const { dir, config, args } = await fixture();
+  let calls = 0;
+  config.fetchImpl = () => { calls++; throw new Error("unexpected database call"); };
+  await assert.rejects(recordMapPresence(config, { ...args, screenshotSha256: "0".repeat(64) }), /hash mismatch/);
+  const outside = path.join(dir, "outside.png");
+  await writeFile(outside, "outside");
+  await assert.rejects(recordMapPresence(config, { ...args, screenshotPath: outside, screenshotSha256: sha("outside") }), /outside the configured evidence root/);
+  assert.equal(calls, 0);
+});
+
+test("writes one candidate with evidence links and returns verification summaries", async () => {
+  const { config, args } = await fixture();
+  const bodies = [];
+  config.fetchImpl = async (_url, options) => {
+    bodies.push(options.body);
+    const result = bodies.length === 1
+      ? [
+          [{ id: "application:app" }],
+          [{ id: "observation_context:fixture", application: "application:app" }],
+          [{ id: "mapping_scope:fixture", application: "application:app" }],
+          [{ id: "screen:explore", application: "application:app" }],
+          [], [], [], [], [], [], [],
+        ]
+      : bodies.length === 2 ? [[]] : [{ number: 0 }, { number: 7 }, [{ standing: "candidate" }]];
+    return { ok: true, json: async () => result.map((item) => ({ status: "OK", result: item })) };
+  };
+  const result = await recordMapPresence(config, args);
+  assert.equal(result.standing, "candidate");
+  assert.equal(result.checkMap, 0);
+  assert.equal(result.openGaps, 7);
+  assert.match(bodies[1], /BEGIN;\nUPDATE ONLY application:app SET turn \+= 1/);
+  assert.match(bodies[1], /INSERT RELATION IGNORE INTO captured_in/);
+  assert.match(bodies[1], /INSERT RELATION IGNORE INTO supported_by/);
+  assert.doesNotMatch(bodies[1], /standing_change|standing: "active"/);
+});
+
+test("a replay reuses the same records and does not overwrite an existing state", async () => {
+  const { config, args } = await fixture();
+  let saved;
+  const batches = [];
+  config.fetchImpl = async (_url, options) => {
+    const body = options.body;
+    let results;
+    if (body.startsWith("SELECT id FROM application:")) {
+      results = [
+        [{ id: "application:app" }],
+        [{ id: "observation_context:fixture", application: "application:app" }],
+        [{ id: "mapping_scope:fixture", application: "application:app" }],
+        [{ id: "screen:explore", application: "application:app" }],
+        saved ? [{ id: saved.state, parent: "screen:explore", slug: args.stateSlug }] : [],
+        saved ? [{ id: saved.observation, source_id: saved.sourceId, context: "observation_context:fixture", address_shown: args.url }] : [],
+        saved ? [{ id: saved.artifacts[0], reference: args.screenshotPath }] : [],
+        saved ? [{ id: saved.artifacts[1], reference: args.snapshotPath }] : [],
+        saved ? [{ in: saved.observation, out: saved.artifacts[0] }] : [],
+        saved ? [{ in: saved.observation, out: saved.artifacts[1] }] : [],
+        saved ? [{ application: "application:app", source_id: config.jobId, context: "observation_context:fixture" }] : [],
+      ];
+    } else if (body.startsWith("BEGIN;")) {
+      batches.push(body);
+      results = [[]];
+    } else {
+      results = [{ number: 0 }, { number: 7 }, [{ standing: "candidate" }]];
+    }
+    return { ok: true, json: async () => results.map((result) => ({ status: "OK", result })) };
+  };
+  saved = await recordMapPresence(config, args);
+  const repeated = await recordMapPresence(config, args);
+  assert.deepEqual(repeated, saved);
+  assert.equal(batches.length, 2);
+  assert.doesNotMatch(batches[1], /INSERT IGNORE INTO ui_state/);
+  assert.match(batches[1], /INSERT IGNORE INTO ui_observation/);
+});
+
+test("read context is bounded and redacts personal labels", async () => {
+  const { config } = await fixture();
+  let query;
+  config.fetchImpl = async (_url, options) => {
+    query = options.body;
+    const results = [
+      Array.from({ length: 51 }, (_, i) => ({ id: `screen:s${i}`, slug: `s${i}`, name: i === 0 ? "For alice@example.com" : `Screen ${i}` })),
+      [{ id: "ui_state:s1", parent: "screen:s1", slug: "default", name: "Call +1 415 555 0123" }],
+      [{ id: "coverage_case:c1", source_id: "case-1", area: "explore", label: "alice@example.com", status: "unvisited", reason: "" }],
+      { number: 3, gaps: [{ gap: "untried controls", id: "screen:s1", record: "alice@example.com", would_close_it: "Try controls" }] },
+    ];
+    return { ok: true, json: async () => results.map((result) => ({ status: "OK", result })) };
+  };
+  const context = await readMapContext(config);
+  assert.equal(context.screens.length, 50);
+  assert.equal(context.more.screens, true);
+  assert.equal(context.gaps.number, 3);
+  assert.equal(context.gaps.sample.length, 1);
+  assert.equal("name" in context.screens[0], false);
+  assert.equal("label" in context.coverageCases[0], false);
+  assert.equal("record" in context.gaps.sample[0], false);
+  assert.doesNotMatch(JSON.stringify(context), /alice@example\.com|415 555 0123/);
+  assert.match(query, /LIMIT 51/);
+  assert.match(query, /records: 20/);
+  assert.doesNotMatch(query, /SELECT \*/);
+});
