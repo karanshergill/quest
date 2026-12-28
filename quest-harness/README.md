@@ -154,3 +154,20 @@ node install-review-schema.mjs
 
 The installer uses the private operator configuration and reports only schema
 status. It can be rerun. It does not alter claim standing or close map gaps.
+
+To review existing scoped evidence without reopening the application or starting
+mapper children, run on the remote operator machine:
+
+```sh
+node review-only.mjs --domains work.mercor.com
+```
+
+Only the domain list is public input. The reviewer uses the private Pi, SurrealDB,
+and evidence directory settings. It reads the scoped candidate queue, skips claims
+with recorded declined or inconclusive decisions by default, and delegates at
+most `maxReviewsPerGoal` independent reviewer children. Verified artifact hashes
+are exposed to those children along with redacted snapshot excerpts. The run
+may accept narrow observed claims or record scoped nonacceptance decisions; it
+never reopens the browser or reconciles coverage cases. A private operator can
+set `reviewRetryDecisions: true` for an intentional re-review after evidence
+changes.
