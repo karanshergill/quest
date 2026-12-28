@@ -107,6 +107,17 @@ function safeControlRoute(value) {
 
 /** Copy only bounded, redacted leads; never export raw captures or URLs. */
 function exportControlFrontier(raw = {}) {
+  const boundedCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const window = raw.sourceWindow ?? {};
+  const omittedRoutes = checkedRows(raw.unrepresentedObservedStates?.sample ?? [],
+    'unrepresented control states', 20).map(safeControlRoute);
+  const omittedReceipts = checkedRows(raw.outOfWindowInteractions?.sample ?? [],
+    'out-of-window receipts', 20).map((item) => ({
+    evidenceId: id(item.evidenceId),
+    endpointEvidenceIds: sortedIds(checkedRows(item.endpointEvidenceIds ?? [],
+      'out-of-window receipt endpoints', 2)),
+    reason: item.reason === 'endpoint_outside_verified_window' ? item.reason : 'unknown',
+  }));
   const routes = checkedRows(raw.routes ?? [], 'control routes', 50).slice(0, 50)
     .map((route) => ({
       key: safeControlRoute(route.key),
@@ -138,6 +149,24 @@ function exportControlFrontier(raw = {}) {
     ambiguousInteractions, ambiguousInteractionCount: raw.ambiguousInteractionCount ??
       ambiguousInteractions.length,
     failures: { count: raw.failures?.count ?? failures.length, sample: failures },
+    sourceWindow: raw.sourceWindow ? {
+      observationLimit: boundedCount(window.observationLimit),
+      observationsOmittedAtLeast: boundedCount(window.observationsOmittedAtLeast),
+      interactionLimit: boundedCount(window.interactionLimit),
+      interactionsOmittedAtLeast: boundedCount(window.interactionsOmittedAtLeast),
+    } : null,
+    sourceTruncated: typeof raw.sourceTruncated === 'boolean' ? raw.sourceTruncated : null,
+    snapshotCutoff: null,
+    newerEvidenceDeferred: typeof raw.newerEvidenceDeferred === 'boolean' ?
+      raw.newerEvidenceDeferred : null,
+    observedStateCount: boundedCount(raw.observedStateCount),
+    unrepresentedObservedStates: {
+      count: boundedCount(raw.unrepresentedObservedStates?.count),
+      sample: omittedRoutes, more: Boolean(raw.unrepresentedObservedStates?.more),
+    },
+    outOfWindowInteractionCount: boundedCount(raw.outOfWindowInteractionCount),
+    outOfWindowInteractions: { count: boundedCount(raw.outOfWindowInteractions?.count),
+      sample: omittedReceipts },
     observationsScanned: raw.observationsScanned ?? null,
     observationsVerified: raw.observationsVerified ?? null,
     interactionsScanned: raw.interactionsScanned ?? null,
