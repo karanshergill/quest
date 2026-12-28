@@ -150,7 +150,8 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
         const ordinal = occurrence.get(identity) ?? 0;
         occurrence.set(identity, ordinal + 1);
         return { key: hash(`${key}\0${identity}\0${ordinal}`).slice(0, 20),
-          ...control, riskHint: riskHint(control), evidenceIds: [row.evidenceId] };
+          ...control, riskHint: riskHint(control), evidenceIds: [row.evidenceId],
+          captureSourceIds: [row.sourceId] };
       });
       if (!routes.has(key)) routes.set(key, { key, observationIds: [], controls: new Map(),
         capturesWithoutParsedControls: 0, controlsTruncated: false });
@@ -160,7 +161,7 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
       if (!controls.length) route.capturesWithoutParsedControls++;
       for (const control of controls) {
         const prior = route.controls.get(control.key);
-        if (prior) prior.evidenceIds.push(row.evidenceId);
+        if (prior) { prior.evidenceIds.push(row.evidenceId); prior.captureSourceIds.push(row.sourceId); }
         else route.controls.set(control.key, control);
       }
       verified.set(row.evidenceId, { ...row, key, jobId, part });
