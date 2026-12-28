@@ -149,10 +149,10 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
       const occurrence = new Map();
       const refToKey = new Map();
       const controls = parsed.controls.map((control) => {
-        const identity = `${control.role}\\0${control.label}`;
+        const identity = `${control.role}\0${control.label}`;
         const ordinal = occurrence.get(identity) ?? 0;
         occurrence.set(identity, ordinal + 1);
-        const controlKey = hash(`${key}\\0${identity}\\0${ordinal}`).slice(0, 20);
+        const controlKey = hash(`${key}\0${identity}\0${ordinal}`).slice(0, 20);
         if (control.ref) refToKey.set(control.ref, controlKey);
         const { ref, ...durableControl } = control;
         return { key: controlKey,
