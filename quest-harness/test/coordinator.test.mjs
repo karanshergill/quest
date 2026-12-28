@@ -5,7 +5,8 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { obj } from "@earendil-works/pi-schema";
 import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, ToolResultEntry } from "@earendil-works/pi-durable";
-import { createCoordinatorExtension } from "../coordinator.mjs";
+import { createCoordinatorExtension, createGoalCoordinatorExtension, runMappingGoal, validateGoal } from "../coordinator.mjs";
+import { createDynamicMapperExtension } from "../mapper-dynamic.mjs";
 
 test("coordinator delegates once to an isolated mapper conversation", async () => {
   const context = BACKGROUND_CONTEXT;
@@ -69,4 +70,160 @@ test("coordinator delegates once to an isolated mapper conversation", async () =
   } finally {
     await harness.close(context);
   }
+});
+
+test('main Pi coordinator chooses and delegates two distinct slices from scope inventory', async () => {
+  const context = BACKGROUND_CONTEXT;
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const model = { provider: 'faux', modelId: faux.getModel().id };
+  const goal = validateGoal({ domains: ['fixture.example'] },
+    { allowedOrigins: ['https://fixture.example'] }, { scopeId: 'fixture', contextId: 'fixture' }, 'fixture_goal');
+  const cases = [{ sourceId: 'home.route' }, { sourceId: 'explore.route' }];
+  let inspections = 0;
+  const inspection = defineExtension({ name: 'fixture-scope-inspection', tools: [defineTool({
+    name: 'inspect_mapping_scope', description: 'Fixture inventory', parameters: obj({}),
+    execute: async () => {
+      inspections++;
+      return { output: [{ type: 'text', text: JSON.stringify({ cases, total: 2 }) }] };
+    },
+  })] });
+  const writes = [];
+  const fixtureMapper = (job) => defineExtension({ name: 'fixture-child-tools', tools: [defineTool({
+    name: 'record_map_presence', description: 'Fixture evidence write', parameters: obj({}),
+    execute: async () => {
+      writes.push({ jobId: job.jobId, caseIds: job.caseIds });
+      return { output: [{ type: 'text', text: JSON.stringify({ jobId: job.jobId, standing: 'candidate' }) }] };
+    },
+  })] });
+  const dynamic = createDynamicMapperExtension({
+    templateExtensions: [fixtureMapper({ jobId: 'template', caseIds: [] })],
+    buildExtensions: fixtureMapper,
+  });
+  const coordinator = createGoalCoordinatorExtension({
+    goal, inventoryReader: async () => ({ cases }), mapperExtension: dynamic,
+    mapperModel: model,
+  });
+  const registry = createRegistry();
+  for (const extension of [inspection, dynamic, coordinator]) registry.install(extension);
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('delegate_mapping', { sliceId: 'home-1', domain: 'fixture.example', caseIds: ['home.route'] })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('record_map_presence', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('Home captured as candidate.')]),
+    fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('delegate_mapping', { sliceId: 'explore-1', domain: 'fixture.example', caseIds: ['explore.route'] })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('record_map_presence', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('Explore captured as candidate.')]),
+    fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('Two slices were observed; candidate claims remain unresolved.')]),
+  ]);
+  const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+  try {
+    const root = await harness.root(context, {
+      agent: { model, extensions: [inspection, coordinator], instructions: 'Inspect, plan, delegate, inspect.' },
+    });
+    const request = { type: 'input', content: JSON.stringify({ domains: goal.domains }), requestId: 'fixture-goal' };
+    const settled = await (await root.submit(request, context)).wait(context);
+    assert.equal(settled.status, 'done');
+    assert.equal(inspections, 3);
+    assert.deepEqual(writes, [
+      { jobId: 'fixture_goal.home-1', caseIds: ['home.route'] },
+      { jobId: 'fixture_goal.explore-1', caseIds: ['explore.route'] },
+    ]);
+    const entries = await root.entries({}, 100, undefined, context);
+    const children = entries.items.filter((entry) => ToolResultEntry.is(entry) &&
+      entry.model?.[0]?.toolName === 'delegate_mapping').map((entry) =>
+      JSON.parse(entry.model[0].content.find((part) => part.type === 'text').text).mapperConversationId);
+    assert.equal(children.length, 2);
+    assert.notEqual(children[0], children[1]);
+    await (await root.submit(request, context)).wait(context);
+    assert.equal(writes.length, 2, 'goal replay must not dispatch new children');
+  } finally {
+    await harness.close(context);
+  }
+});
+
+test('domain-only goal bootstraps from browser evidence and then maps its discovered case', async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const model = { provider: 'faux', modelId: faux.getModel().id };
+  const observed = { scopeExists: false, caseStatus: null, capture: false,
+    inspections: 0, delegations: [] };
+  const inventoryReader = async () => {
+    observed.inspections++;
+    return { bootstrapNeeded: !observed.scopeExists || !observed.caseStatus,
+      total: observed.caseStatus ? 1 : 0,
+      cases: observed.caseStatus ? [{ sourceId: 'entry.route', status: observed.caseStatus }] : [],
+      counts: { unvisited: observed.caseStatus === 'unvisited' ? 1 : 0,
+        observed_unmapped: observed.caseStatus === 'observed_unmapped' ? 1 : 0 },
+      gaps: { number: observed.caseStatus === 'observed_unmapped' ? 1 : null },
+      claimStanding: { active: 0, candidate: observed.caseStatus === 'observed_unmapped' ? 1 : 0 },
+    };
+  };
+  const mapperExtensionsForJob = (job) => [defineExtension({
+    name: 'fixture-domain-mapper', tools: [
+      defineTool({ name: 'observe_page', description: 'Capture entry evidence', parameters: obj({}),
+        replay: 'safe', execute: async () => {
+          observed.capture = true;
+          return { output: [{ type: 'text', text: '{"sourceId":"entry-before"}' }] };
+        } }),
+      defineTool({ name: 'bootstrap_domain_scope', description: 'Create evidence-backed scope',
+        parameters: obj({}), replay: 'safe', execute: async () => {
+          assert.equal(job.mode, 'discover');
+          assert.equal(observed.capture, true);
+          observed.scopeExists = true;
+          return { output: [{ type: 'text', text: '{"scopeId":"mapping_scope:disc_fixture"}' }] };
+        } }),
+      defineTool({ name: 'register_discovered_case', description: 'Create observed case',
+        parameters: obj({}), replay: 'safe', execute: async () => {
+          assert.equal(job.mode, 'discover');
+          observed.caseStatus = 'unvisited';
+          return { output: [{ type: 'text', text: '{"caseSourceId":"entry.route","status":"unvisited"}' }] };
+        } }),
+      defineTool({ name: 'record_map_case_progress', description: 'Link independently captured evidence',
+        parameters: obj({}), replay: 'safe', execute: async () => {
+          assert.equal(job.mode, 'map');
+          assert.deepEqual(job.caseIds, ['entry.route']);
+          observed.caseStatus = 'observed_unmapped';
+          observed.delegations.push({ jobId: job.jobId, mode: job.mode, caseIds: job.caseIds });
+          return { output: [{ type: 'text', text: '{"status":"observed_unmapped"}' }] };
+        } }),
+    ],
+  })];
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('delegate_mapping',
+      { sliceId: 'discover-1', domain: 'fixture.example', caseIds: [] })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('observe_page', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('bootstrap_domain_scope', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('register_discovered_case', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('Entry case registered from captured page.')]),
+    fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('delegate_mapping',
+      { sliceId: 'entry-1', domain: 'fixture.example', caseIds: ['entry.route'] })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxToolCall('record_map_case_progress', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('Entry case observed, candidate evidence remains unresolved.')]),
+    fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('One observed case; active claim count zero, one gap.')]),
+  ]);
+  const result = await runMappingGoal({
+    domains: ['fixture.example'], model, browser: { interceptor: {}, evidenceRoot: '/tmp/quest-fixture' },
+    surreal: { url: 'http://127.0.0.1:8000', namespace: 'quest', database: 'test',
+      username: 'root', password: 'fixture' },
+  }, { models, storage: new MemoryStorage(),
+    resolveScope: async (_config, domain) => {
+      assert.equal(domain, 'fixture.example');
+      return { applicationId: 'disc_fixture', contextId: 'disc_fixture', scopeId: 'disc_fixture' };
+    },
+    readInventory: inventoryReader, mapperExtensionsForJob });
+  assert.equal(result.status, 'done');
+  assert.match(result.runId, /^quest_[a-f0-9]{24}$/);
+  assert.equal(result.inventories[0].inventory.cases[0].status, 'observed_unmapped');
+  assert.equal(observed.inspections, 4);
+  assert.equal(observed.delegations.length, 1);
+  assert.match(observed.delegations[0].jobId, /\.entry-1$/);
+  assert.match(result.answer, /one gap/i);
 });
