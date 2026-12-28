@@ -225,6 +225,7 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
   return { routes: routeRows, ambiguousInteractions, failures,
     observationsScanned: boundedObservations.length, observationsVerified: verified.size,
     interactionsScanned: boundedInteractions.length,
+    scanTruncated: observations.length > maxObservations || interactions.length > maxInteractions,
     truncated: observations.length > maxObservations || interactions.length > maxInteractions ||
       routeRows.some((route) => route.controlsTruncated),
     note: 'Controls are leads only; no action is classified as safe or proven exercised by this frontier.' };
