@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { assembleHandoff, artifactManifest } from '../export-handoff.mjs';
+import { assembleHandoff, artifactManifest, caidoEvidenceAudit } from '../export-handoff.mjs';
 
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -139,6 +139,41 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
     assert.equal(outside.find((item) => item.id === 'artifact:map_image').status,
       'outside_root_or_unsafe_path');
     assert.equal(outside.find((item) => item.id === 'artifact:map_image').relativePath, null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('proxy metadata audit verifies exact origin and keeps transport leads separate', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'quest-caido-export-'));
+  try {
+    const filename = path.join(root, 'redacted.json');
+    const metadata = {
+      format: 'quest-caido-metadata-v1', origin: 'https://fixture.example',
+      rawOmitted: true, caidoRequestId: '123', observedAt: '2026-01-01T00:00:00Z',
+      method: 'GET', status: 200, pathShape: '/:segment',
+    };
+    const bytes = Buffer.from(JSON.stringify(metadata) + '\\n');
+    await writeFile(filename, bytes);
+    const artifacts = [{ id: 'artifact:caido_123', application: 'application:fixture',
+      source: 'caido', artifact_type: 'traffic metadata',
+      reference: filename, sha256: sha(bytes) }];
+    const empty = await caidoEvidenceAudit([], root, 'https://fixture.example', false);
+    assert.equal(empty.status, 'no_scoped_metadata');
+    assert.equal(empty.browserCorrelation, 'not established');
+    const good = await caidoEvidenceAudit(artifacts, root, 'https://fixture.example', true);
+    assert.equal(good.status, 'metadata_only');
+    assert.equal(good.verifiedArtifacts, 1);
+    assert.equal(good.sample[0].pathShape, '/:segment');
+    assert.equal(good.sample[0].relativePath, 'redacted.json');
+    assert.equal(JSON.stringify(good).includes('private request body'), false);
+    const foreign = await caidoEvidenceAudit(artifacts, root, 'https://other.example');
+    assert.equal(foreign.status, 'unverified_metadata');
+    assert.equal(foreign.artifactStatus.invalid_or_changed_metadata, 1);
+    await writeFile(filename, 'changed');
+    const changed = await caidoEvidenceAudit(artifacts, root, 'https://fixture.example');
+    assert.equal(changed.status, 'unverified_metadata');
+    assert.equal(changed.artifactStatus.hash_mismatch, 1);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
