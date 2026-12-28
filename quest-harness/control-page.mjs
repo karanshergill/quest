@@ -37,14 +37,15 @@ function token(domain, routeKey, afterKey, fingerprint, scopeId, snapshotCutoff)
  */
 export async function readVerifiedControlPage({
   operator, domain, routeKey, pageToken = 'start',
-  readFrontier = readScopedControlFrontier,
+  readFrontier = readScopedControlFrontier, now = () => new Date().toISOString(),
 }) {
   if (!operator || typeof domain !== 'string' || typeof routeKey !== 'string' ||
       !routeKey.startsWith('/') || routeKey.startsWith('//') || routeKey.length > 200) {
     throw new Error('Operator, exact domain, and observed route key are required');
   }
   const cursor = parseToken(pageToken, domain, routeKey);
-  const snapshotCutoff = cursor.snapshotCutoff ?? new Date().toISOString();
+  const snapshotCutoff = cursor.snapshotCutoff ?? now();
+  if (!validCutoff(snapshotCutoff)) throw new Error('Invalid frozen evidence cutoff');
   const frontier = await readFrontier(operator, domain, {
     maxControls: PAGE_SIZE, controlAfterKey: cursor.afterKey, snapshotCutoff,
   });
