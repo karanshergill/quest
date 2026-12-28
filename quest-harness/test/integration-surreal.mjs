@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readMapContext, recordMapPresence } from '../mapper-db.mjs';
 import { recordMapUiTransition } from '../mapper-transition.mjs';
+import { recordMapCaseProgress } from '../mapper-case.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const password = 'quest-fixture-only';
@@ -80,7 +81,7 @@ try {
       features=[feature:fixture], contexts={environment:[environment:fixture], release:'unknown', actor:[identity:fixture], settings:[]},
       sources=['app_explorer'];
     CREATE coverage_case:fixture_view SET application=application:fixture, scope=mapping_scope:fixture,
-      source_id='fixture.view1', area='fixture', label='Fixture view', context='Fixture account', status='observed_unmapped';
+      source_id='fixture.view1', area='fixture', label='Fixture view', context='Fixture account', status='unvisited';
   `);
 
   const screenshot = Buffer.from('fixture screenshot bytes');
@@ -92,7 +93,8 @@ try {
   const config = {
     url: base, namespace, database, username: 'root', password,
     applicationId: 'fixture', contextId: 'fixture', scopeId: 'fixture',
-    jobId: 'fixture-job', evidenceRoot: temp, allowedOrigin: 'https://fixture.invalid',
+    jobId: 'fixture-job', caseIds: ['fixture.view1'],
+    evidenceRoot: temp, allowedOrigin: 'https://fixture.invalid',
   };
   const observation = {
     sourceId: 'fixture.view1', url: 'https://fixture.invalid/view', title: 'Fixture',
@@ -103,7 +105,7 @@ try {
   assert.equal(before.screens.some((screen) => screen.id === 'screen:fixture'), true);
   assert.equal(before.states.length, 0);
   assert.equal(before.coverageCases.length, 1);
-  assert.equal(before.coverageCases[0].status, 'observed_unmapped');
+  assert.equal(before.coverageCases[0].status, 'unvisited');
   assert.equal(typeof before.gaps.number, 'number');
   const first = await recordMapPresence(config, observation);
   const second = await recordMapPresence(config, observation);
@@ -171,9 +173,23 @@ try {
   assert.equal(interactions.length, 1);
   assert.equal(navigation.length, 1);
   assert.equal(transitionClaims[0].standing, 'candidate');
+  const caseProgress = await recordMapCaseProgress(config, {
+    caseSourceId: 'fixture.view1', evidenceIds: [first.observation, transition.interaction],
+  });
+  const repeatedProgress = await recordMapCaseProgress(config, {
+    caseSourceId: 'fixture.view1', evidenceIds: [first.observation, transition.interaction],
+  });
+  assert.equal(caseProgress.status, 'observed_unmapped');
+  assert.equal(caseProgress.observedContext, 'observation_context:fixture');
+  assert.equal(caseProgress.evidenceRefs.length, 2);
+  assert.equal(repeatedProgress.addedEvidenceRefs.length, 0);
+  assert.equal(caseProgress.checkMap, 0);
+  const [caseRows] = await query(base, 'SELECT status, observed_context, evidence_refs FROM coverage_case:fixture_view;');
+  assert.equal(caseRows[0].status, 'observed_unmapped');
+  assert.equal(caseRows[0].evidence_refs.length, 2);
   console.log(JSON.stringify({ status: 'passed', observation: first.observation,
     claim: first.claim, standing: first.standing, transition: transition.leadsTo,
-    checkMap: transition.checkMap, openGaps: transition.openGaps }));
+    checkMap: caseProgress.checkMap, openGaps: transition.openGaps, caseStatus: caseProgress.status }));
 } finally {
   server.kill('SIGTERM');
   await new Promise((resolve) => server.once('exit', resolve));
