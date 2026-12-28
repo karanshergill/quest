@@ -120,9 +120,15 @@ stored digests and leaves `independentReview` as not performed. A reviewer
 should compare the exported map with an independent coverage inventory and
 inspect the verified captures before accepting any candidate claim.
 
-`mapper-review.mjs` exposes a separate constrained reviewer extension for
-observed presence and UI navigation claims. It is not automatically invoked
-by the mapping coordinator. The tool verifies scoped evidence and requires
-concrete visible anchors, but semantic acceptance still requires independent
-reviewer judgment. Other roles, server effects, and durable outcomes remain
-unknown without their own evidence.
+After mapping reaches a safe stopping point, the Pi coordinator can select
+case-linked candidate IDs from its scoped inventory and delegate independent
+reviewer children (`delegate_claim_review`, at most 12 per goal by default;
+`maxReviewsPerGoal` in private operator config adjusts the bound). A reviewer
+has no browser or mapper authoring tools. `mapper-review.mjs` verifies exact
+case-linked occurrence records, artifact digests, capture manifests and, for
+navigation, the before/action/after receipt. It accepts only narrow observed
+presence or visible UI navigation claims with concrete quotes from each
+snapshot. Missing digests, ambiguous UI changes, or insufficient previews leave
+the claim candidate. A review does not reconcile an inventory case. The root
+reports remaining cases and candidates after the review pass. Other roles,
+server effects, and durable outcomes remain unknown without their own evidence.
