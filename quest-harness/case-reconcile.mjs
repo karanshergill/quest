@@ -155,7 +155,7 @@ export async function reconcilePresenceCase(raw, args, options = {}) {
       review.evidenceIds.join(',') + '] OR $case[0].map_records.len() != 0 { THROW "Case changed during review" }',
     'IF $claim.len() != 1 OR $claim[0].standing != "active" OR array::last($claim[0].history).by.name != "quest-reviewer" { THROW "Claim changed during review" }',
     'IF $support.len() != 1 OR $support[0].out != ' + review.evidenceIds[0] +
-      ' OR $covers.len() != 2 OR !array::sort($covers.map(|$x| $x.out)) = [' +
+      ' OR $covers.len() != 2 OR array::sort($covers.map(|$x| $x.out)) != [' +
       map.join(',') + '] { THROW "Claim support or covers changed" }',
     'UPDATE ONLY ' + review.caseId + ' SET status = "reconciled", map_records = [' +
       map.join(',') + '], reviewer = "quest-case-reviewer", reason = ' + q(reason) +
