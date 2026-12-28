@@ -18,6 +18,7 @@ import { createBrowserExtension } from "./mapper-browser.mjs";
 import { createInterceptorBrowserExtension } from "./mapper-interceptor.mjs";
 import { createMapperExtension } from "./mapper-db.mjs";
 import { createTransitionExtension } from "./mapper-transition.mjs";
+import { createCaseProgressExtension } from "./mapper-case.mjs";
 
 export const COORDINATOR_INSTRUCTIONS = `You are the Quest mapping coordinator.
 Delegate bounded mapping work with delegate_mapping. The mapper owns browsing, captures,
@@ -40,6 +41,10 @@ capture an after observation, record both, and use record_map_ui_transition with
 verified receipt. The database tools check evidence bytes and mapping gaps. Never claim
 a workflow transition from presence alone, or a durable outcome or at_rest from a single
 capture. Do not invent unseen routes, roles, or populated states.
+For each inventoried case actually observed, call record_map_case_progress with that
+case's source ID and this job's recorded UI observation and interaction IDs. It moves
+unvisited to observed_unmapped with typed evidence; it never reconciles the case or
+accepts candidate claims. Leave unobserved cases unvisited and report the difference.
 Report record IDs, evidence references, candidate versus active standing, unresolved cases,
 check_map, and the next safe slice. Do not place credentials or personal values in the report.`;
 
@@ -142,14 +147,16 @@ export async function runMappingJob(config, { models } = {}) {
   const mappingConfig = {
     ...config.surreal,
     jobId: job.jobId,
+    caseIds: job.caseIds,
     evidenceRoot: config.browser.evidenceRoot,
     allowedOrigin: new URL(job.target).origin,
     requireManifest: Boolean(config.browser.interceptor),
   };
   const db = createMapperExtension(mappingConfig);
   const transition = createTransitionExtension(mappingConfig);
+  const caseProgress = createCaseProgressExtension(mappingConfig);
   const coordinator = createCoordinatorExtension({
-    mapperExtensions: [browser, db, transition],
+    mapperExtensions: [browser, db, transition, caseProgress],
     mapperModel,
     mapperMaxTurns: config.mapperMaxTurns ?? 40,
   });
@@ -157,6 +164,7 @@ export async function runMappingJob(config, { models } = {}) {
   registry.install(browser);
   registry.install(db);
   registry.install(transition);
+  registry.install(caseProgress);
   registry.install(coordinator);
   const storageFile = config.storageFile
     ?? path.join(homedir(), ".local", "share", "quest-harness", "agent.sqlite");
