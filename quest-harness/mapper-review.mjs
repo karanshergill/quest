@@ -127,7 +127,7 @@ export async function inspectObservedClaim(rawConfig, claimId) {
     `SELECT id, application, basis, source, standing, missing, history FROM ${claimId}`,
     `SELECT out, values FROM covers WHERE in = ${claimId}`,
     `SELECT out FROM supported_by WHERE in = ${claimId}`,
-    `SELECT id, evidence_refs FROM coverage_case WHERE application = ${app} AND scope = ${scope} LIMIT 1001`,
+    `SELECT id, status, observed_context, evidence_refs FROM coverage_case WHERE application = ${app} AND scope = ${scope} LIMIT 1001`,
     `SELECT id, application FROM ${context}`,
     `SELECT id, application FROM ${scope}`,
   ].join(';\n') + ';');
@@ -143,7 +143,10 @@ export async function inspectObservedClaim(rawConfig, claimId) {
   if (!evidenceIds.length || evidenceIds.some((value) => !EVIDENCE.test(value))) {
     throw new Error('Claim lacks direct typed UI evidence');
   }
-  const linked = new Set(cases.flatMap((row) => (row.evidence_refs ?? []).map(id)));
+  const linked = new Set(cases
+    .filter((row) => ['observed_unmapped', 'reconciled'].includes(row.status) &&
+      id(row.observed_context) === context)
+    .flatMap((row) => (row.evidence_refs ?? []).map(id)));
   if (evidenceIds.some((value) => !linked.has(value))) {
     throw new Error('Every direct support must be linked to a case in this scope');
   }
