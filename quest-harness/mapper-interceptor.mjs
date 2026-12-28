@@ -9,6 +9,7 @@ import { obj, str } from '@earendil-works/pi-schema';
 
 const execFileAsync = promisify(execFile);
 const SOURCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+const ELEMENT_REF = /^e\d+(?:_\d+)?$/;
 
 function digest(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
 function output(data) { return { output: [{ type: 'text', text: JSON.stringify(data) }] }; }
@@ -120,6 +121,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
   const executable = settings.executable ?? 'interceptor';
   let tabId;
   let authenticated = false;
+  let lastElementQuery;
 
   async function command(verb, args = [], { tab = tabId, json = true } = {}) {
     const flags = [...(json ? ['--json'] : []), '--context', settings.contextId, '--group', settings.group];
@@ -292,13 +294,41 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
     },
   });
 
+  const queryElements = defineTool({
+    name: 'query_scoped_elements',
+    description: 'Find controls in the authenticated mapper tab by a bounded CSS selector, including buttons and tabs omitted from the accessibility tree. Returns up to 20 redacted elements with short-lived refs; use ref:eN in interact_page after a before capture.',
+    parameters: obj({ url: str(), selector: str() }), replay: 'safe',
+    execute: async ({ url, selector }) => {
+      if (!selector || selector.length > 500) throw new Error('A bounded CSS selector is required');
+      const tab = await selected(url, false);
+      const raw = await command('query', [selector]);
+      const entries = raw.elements ?? raw.matches;
+      if (!Array.isArray(entries) || !Number.isInteger(raw.count) || raw.count < 0) {
+        throw new Error('Interceptor query reply lacks a count and elements');
+      }
+      const elements = entries.slice(0, 20).filter((item) => ELEMENT_REF.test(item.ref ?? '')).map((item) => ({
+        ref: item.ref,
+        tag: preview(String(item.tag ?? '')).slice(0, 40),
+        text: preview(String(item.text ?? '')).slice(0, 180),
+      }));
+      lastElementQuery = {
+        selector, tabId: String(tab.id), urlHash: digest(Buffer.from(tab.url)),
+        matches: entries.slice(0, 20).filter((item) => ELEMENT_REF.test(item.ref ?? '')).map((item) => ({
+          ref: item.ref, tag: String(item.tag ?? ''), textHash: digest(Buffer.from(String(item.text ?? ''))),
+        })),
+      };
+      return output({ url: safeUrl(tab.url, allowedOrigins), selector, count: raw.count,
+        returned: elements.length, truncated: Boolean(raw.truncated || raw.count > elements.length), elements });
+    },
+  });
+
   const interact = defineTool({
     name: 'interact_page',
-    description: 'Act on one element in the managed tab after a verified before capture. A started receipt blocks uncertain duplicate delivery; capture and record the result separately.',
+    description: 'Act on one element in the managed tab after a verified before capture. Use a unique CSS selector or ref:eN returned by query_scoped_elements. A started receipt blocks uncertain duplicate delivery; capture and record the result separately.',
     parameters: obj({ interactionId: str(), beforeSourceId: str(), url: str(), action: str(), selector: str(), value: str() }),
     execute: async ({ interactionId, beforeSourceId, url, action, selector, value }) => {
       if (!SOURCE_ID.test(interactionId) || !SOURCE_ID.test(beforeSourceId)) throw new Error('Stable interactionId and beforeSourceId are required');
-      if (!selector || selector.length > 500) throw new Error('A bounded CSS selector is required');
+      if (!selector || selector.length > 500) throw new Error('A bounded CSS selector or verified ref is required');
       if (!['click', 'fill', 'press', 'select'].includes(action)) throw new Error('Unsupported browser action');
       if (value.length > 1000) throw new Error('Interaction value is too long');
       await fs.mkdir(root, { recursive: true, mode: 0o700 });
@@ -322,18 +352,37 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
       if (before.fullUrlSha256 && digest(Buffer.from(tab.url)) !== before.fullUrlSha256) {
         throw new Error('Current URL, including query, differs from the before observation');
       }
-      const query = await command('query', [selector]);
-      const count = query.count ?? query.total ?? query.matches?.length;
-      const refs = findRefs(query);
-      if (count !== 1 || refs.length !== 1) throw new Error('Selector must match exactly one element');
+      let targetRef;
+      if (selector.startsWith('ref:')) {
+        const ref = selector.slice(4);
+        const cached = lastElementQuery?.matches.find((item) => item.ref === ref);
+        if (!ELEMENT_REF.test(ref) || !cached || lastElementQuery.tabId !== String(tab.id) ||
+            lastElementQuery.urlHash !== digest(Buffer.from(tab.url))) {
+          throw new Error('Element ref must come from a recent query on this page');
+        }
+        const query = await command('query', [lastElementQuery.selector]);
+        const matches = query.elements ?? query.matches;
+        const currentMatch = Array.isArray(matches) ? matches.filter((item) => item.ref === ref) : [];
+        if (currentMatch.length !== 1 || String(currentMatch[0].tag ?? '') !== cached.tag ||
+            digest(Buffer.from(String(currentMatch[0].text ?? ''))) !== cached.textHash) {
+          throw new Error('Element ref changed; query_scoped_elements again before acting');
+        }
+        targetRef = ref;
+      } else {
+        const query = await command('query', [selector]);
+        const count = query.count ?? query.total ?? query.matches?.length;
+        const refs = findRefs(query);
+        if (count !== 1 || refs.length !== 1) throw new Error('Selector must match exactly one element');
+        targetRef = refs[0];
+      }
       const started = { interactionId, beforeSourceId, status: 'started', url: before.url,
         action, selector, startedAt: new Date().toISOString() };
       await writeExclusive(receiptPath, JSON.stringify(started, null, 2) + '\n');
-      if (action === 'click') await command('act', [refs[0]]);
-      else if (action === 'fill') await command('type', [refs[0], value]);
-      else if (action === 'select') await command('select', [refs[0], value]);
+      if (action === 'click') await command('act', [targetRef]);
+      else if (action === 'fill') await command('type', [targetRef, value]);
+      else if (action === 'select') await command('select', [targetRef, value]);
       else {
-        await command('focus', [refs[0]]);
+        await command('focus', [targetRef]);
         await command('keys', [value]);
       }
       const resultTab = await current();
@@ -349,7 +398,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
   });
 
   const extension = defineExtension({ name: 'quest-browser-interceptor',
-    tools: [listPages, listLinks, observe, interact] });
+    tools: [listPages, listLinks, queryElements, observe, interact] });
   Object.defineProperty(extension, 'close', { value: async () => { /* Preserve the managed tab for review. */ } });
   return extension;
 }
