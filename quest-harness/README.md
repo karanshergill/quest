@@ -124,10 +124,12 @@ standings, gap counts, artifact verification results, and missing-reference
 findings. Raw screenshots, snapshots, and receipts remain private under the
 operator's `evidenceRoot`; a fresh reviewer needs access to that directory
 to inspect the referenced captures. The JSON alone is not a portable copy of
-the evidence or a completeness claim. It flags legacy artifacts without
-stored digests and leaves `independentReview` as not performed. A reviewer
-should compare the exported map with an independent coverage inventory and
-inspect the verified captures before accepting any candidate claim.
+the evidence or a completeness claim. It flags artifacts without stored digests,
+includes bounded redacted control leads, and records reviewer acceptances from
+claim history. The audit distinguishes accepted claims from inconclusive or
+declined reviews, which are not yet durably recorded. A fresh reviewer should
+compare the map with an independent coverage inventory and inspect verified
+captures before drawing broader conclusions.
 
 After mapping reaches a safe stopping point, the Pi coordinator can select
 case-linked candidate IDs from its scoped inventory and delegate independent
