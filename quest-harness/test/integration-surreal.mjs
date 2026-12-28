@@ -117,15 +117,25 @@ try {
   assert.equal(first.standing, 'candidate');
   assert.equal(first.observation, second.observation);
   assert.equal(first.claim, second.claim);
-  const [observations, claims, candidateCount] = await query(base, `
+  const [observations, claims, candidateCount, artifacts] = await query(base, `
     SELECT id FROM ui_observation WHERE source_id = 'fixture-job/fixture.view1';
     SELECT id, standing FROM ${first.claim};
     SELECT count() AS number FROM claim WHERE application = application:fixture AND standing = 'candidate' GROUP ALL;
+    SELECT id, sha256 FROM artifact WHERE id IN [${first.artifacts.join(', ')}];
   `);
   assert.equal(observations.length, 1);
   assert.equal(claims.length, 1);
   assert.equal(claims[0].standing, 'candidate');
   assert.equal(candidateCount[0].number, 1);
+  assert.equal(artifacts.length, 2);
+  assert.deepEqual(new Set(artifacts.map((item) => item.sha256)),
+    new Set([observation.screenshotSha256, observation.snapshotSha256]));
+  // An older imported artifact with no digest is backfilled only after its
+  // current bytes are reverified; replay never replaces a different digest.
+  await query(base, `UPDATE ONLY ${first.artifacts[0]} SET sha256 = NONE;`);
+  await recordMapPresence(config, observation);
+  const [backfilled] = await query(base, `SELECT sha256 FROM ${first.artifacts[0]};`);
+  assert.equal(backfilled[0].sha256, observation.screenshotSha256);
   const started = Date.now() - 12000;
   async function capture(sourceId, route, slug, offset) {
     const picture = Buffer.from('fixture image for ' + sourceId);
