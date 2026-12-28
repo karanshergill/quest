@@ -25,6 +25,11 @@ and navigation as a candidate claim. Quest's source contract does not
 automatically accept standalone presence or unverified outcomes. These tools
 do not establish completion or at-rest state. The mapper must report a failed
 context read instead of proceeding with a blind browse or write.
+After verified captures are written, record_map_case_progress links
+same-job UI observation or interaction IDs to one independent coverage case.
+It advances unvisited to observed_unmapped in the verified observation
+context. It does not set reconciled, activate claims, or count the case as
+complete.
 
 ## Install and run on the VPS
 
@@ -37,8 +42,9 @@ application.
 
 Run `npm run test:integration` from this directory when the `surreal` CLI
 is available. It starts an in-memory SurrealDB, loads the Quest schema and
-views, and verifies that repeating a presence import leaves one candidate
-claim and one observation. It does not modify the pilot database.
+views, verifies replay-safe candidate imports, and checks case progress from
+unvisited to observed_unmapped with typed evidence. It does not modify the
+pilot database.
 
 Create a private job JSON file outside the repository:
 
@@ -59,7 +65,7 @@ Create a private job JSON file outside the repository:
       "authProbe": {
         "url": "https://work.mercor.com/profile?tab=location",
         "pathPrefix": "/profile",
-        "requiredText": "Settings"
+        "requiredText": "Work authorization"
       }
     },
     "allowedOrigins": ["https://work.mercor.com"],
@@ -104,10 +110,7 @@ node coordinator.mjs /private/path/job.json
 ```
 
 Use a new job ID for a new slice. The model needs an authenticated provider,
-and the browser endpoint must be reachable on the VPS. Neither was configured
-in the pilot VPS shell when this harness was added. The fixture and
-in-memory database tests verify the integration points; a live Pi mapping
-run still requires those connections.
+and the Interceptor context must be reachable on the VPS.
 
 ## Handoff contract
 
