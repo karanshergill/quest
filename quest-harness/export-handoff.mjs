@@ -271,6 +271,10 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     observedContext: item.observed_context ? id(item.observed_context) : null,
     evidenceRefs: sortedIds(item.evidence_refs ?? []),
     mapRecords: sortedIds(item.map_records ?? []),
+    reviewer: item.reviewer ? scrub(item.reviewer, 60) : null,
+    reason: item.reason ? scrub(item.reason, 300) : null,
+    checkedAt: Number.isFinite(Date.parse(item.checked_at)) ?
+      new Date(item.checked_at).toISOString() : null,
   })).sort((a, b) => a.id.localeCompare(b.id));
   const linked = new Set(cases.flatMap((item) => item.evidenceRefs));
   const observations = checkedRows(rows.observations, 'observations', MAX.observations).map((item) => ({
@@ -399,6 +403,25 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     .filter((value) => !knownEvidenceIds.has(value)));
   const scopedFrontier = { ...inventory.frontier,
     controls: exportControlFrontier(inventory.frontier?.controls) };
+  const reviewedCases = cases.filter((item) =>
+    item.status === 'reconciled' && item.reviewer === 'quest-case-reviewer');
+  const caseRevalidation = reviewedCases.filter((item) => {
+    if (item.evidenceRefs.length !== 1 ||
+        !item.evidenceRefs[0].startsWith('ui_observation:') ||
+        item.mapRecords.length !== 2 ||
+        !item.reason?.startsWith('Observed presence of ')) return true;
+    const exactClaim = claims.some((claim) => claim.activeByReviewer &&
+      claim.id.startsWith('claim:map_presence_') &&
+      claim.evidenceRefs.length === 1 &&
+      claim.evidenceRefs[0] === item.evidenceRefs[0] &&
+      sortedIds(claim.covers.map((cover) => cover.record)).join(',') ===
+        item.mapRecords.join(','));
+    const links = captureByEvidence.get(item.evidenceRefs[0]) ?? [];
+    const bytesVerified = links.length === 2 && links.every((link) =>
+      artifacts.some((artifact) => artifact.id === link.out &&
+        artifact.status === 'verified'));
+    return !exactClaim || !bytesVerified;
+  }).map((item) => item.id);
   const activeByReviewer = claims.filter((item) => item.activeByReviewer).length;
   const recordedReviewerEvents = claims.reduce((sum, item) => sum + item.reviewerEvents.length, 0);
   const document = {
@@ -430,6 +453,11 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
       evidenceReferences,
       independentReview: activeByReviewer || reviewDecisions.length ?
         'partial recorded claim review' : 'no recorded claim review',
+      caseReconciliation: {
+        narrowPresenceReviewed: reviewedCases.length,
+        needsRevalidation: caseRevalidation,
+        contract: 'only exact accepted one-observation state presence; no route or workflow completeness',
+      },
       claimReview: { recordedReviewerEvents, activeByReviewer,
         declined: reviewDecisions.filter((item) => item.outcome === 'declined').length,
         inconclusive: reviewDecisions.filter((item) => item.outcome === 'inconclusive').length,
@@ -457,7 +485,7 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
     contextId: plan.contextId, scopeId: plan.scopeId, allowedOrigin: parsed.origin,
     evidenceRoot });
   const [cases, observations, interactions, features, screens, states, actions] = await Promise.all([
-    select(config, `SELECT id, source_id, area, label, context, status, observed_context, evidence_refs, map_records FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id`, 'cases', MAX.cases),
+    select(config, `SELECT id, source_id, area, label, context, status, observed_context, evidence_refs, map_records, reviewer, reason, checked_at FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id`, 'cases', MAX.cases),
     select(config, `SELECT id, source_id, address_shown, observed_at FROM ui_observation WHERE context = ${context} ORDER BY observed_at`, 'observations', MAX.observations),
     select(config, `SELECT id, source_id, summary, before, after, observed_at FROM interaction_occurrence WHERE context = ${context} ORDER BY observed_at`, 'interactions', MAX.interactions),
     select(config, `SELECT id, slug, name, purpose FROM feature WHERE application = ${application}`, 'features', MAX.definitions),
