@@ -83,7 +83,10 @@ and its definition before deciding. Only accept when the narrow existence or vis
 UI navigation assertion is directly supported. Supply one concrete visible quote per
 observation, all reviewed evidence IDs, and a reason that names the supported fact.
 If an artifact is missing a digest, a preview omits the needed fact, or the UI change
-is ambiguous, leave the claim candidate and report the precise reason. Do not infer
+is ambiguous, leave the claim candidate. For a verified semantic mismatch, call
+record_review_decision with outcome declined. For an incomplete or ambiguous
+review, call it with outcome inconclusive. Give a concrete reason; the tool binds
+exact case-linked evidence and never promotes a claim. Report the decision ID. Do not infer
 account identity, permissions, persistence, hidden effects, or business outcomes.
 You have no browser or mapper authoring tools. Report the claim ID, decision and
 evidence IDs without credentials or personal values.`;
@@ -526,7 +529,7 @@ export async function runMappingGoal(config, {
     if (reviewerExtensionsForJob) return reviewerExtensionsForJob(job, resolved);
     return [createClaimReviewerExtension({ ...config.surreal,
       applicationId: resolved.applicationId, contextId: resolved.contextId,
-      scopeId: resolved.scopeId, evidenceRoot,
+      scopeId: resolved.scopeId, evidenceRoot, reviewJobId: job.jobId,
       allowedOrigin: domainOrigin(job.domain) })];
   };
   const reviewerDynamic = createDynamicMapperExtension({
