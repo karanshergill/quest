@@ -75,9 +75,10 @@ and a fresh read-only inventory for each domain.
 The mapper captures screenshots and redacted accessibility snapshots, writes
 typed observations and candidate claims, and verifies every referenced file.
 It links exercised UI actions to before and after captures. Case progress
-advances only to `observed_unmapped` when the delegated case has same-job
-observations and live supporting claims. A discovery slice can register new
-cases; they enter the next mapping queue before case progress is recorded.
+advances only to `observed_unmapped` when the delegated case or a case registered
+from this discovery job's verified capture has same-job observations and live
+supporting claims. A discovery slice may progress its newly registered cases
+itself; remaining unvisited cases enter a later mapping queue.
 No capture alone proves a completed workflow, durable outcome, or at-rest state.
 
 The root report should give the case denominator and statuses, evidence and
