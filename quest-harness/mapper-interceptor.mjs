@@ -1,0 +1,348 @@
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+
+import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { obj, str } from '@earendil-works/pi-schema';
+
+const execFileAsync = promisify(execFile);
+const SOURCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+
+function digest(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
+function output(data) { return { output: [{ type: 'text', text: JSON.stringify(data) }] }; }
+function redactText(value) {
+  return value
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+    .replace(/\b(?:\+?\d[\d ().-]{8,}\d)\b/g, '[phone]')
+    .replace(/\b(?:eyJ[A-Za-z0-9_-]+\.){2}[A-Za-z0-9_-]+\b/g, '[token]')
+    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[long value]');
+}
+function preview(value) { return redactText(value).slice(0, 3000); }
+function safeUrl(value, allowedOrigins) {
+  const url = new URL(value);
+  if (!allowedOrigins.has(url.origin)) throw new Error(`Origin is outside mapper scope: ${url.origin}`);
+  if (url.username || url.password) throw new Error('URLs with embedded credentials are not allowed');
+  const tab = url.searchParams.get('tab');
+  url.search = '';
+  // A short UI tab slug is route identity; search terms and token-like values are not.
+  if (tab && /^[a-z][a-z0-9_-]{0,39}$/.test(tab)) url.searchParams.set('tab', tab);
+  url.hash = '';
+  return url.href;
+}
+
+/** The CLI emits trace lines on some versions; parse only a complete JSON reply. */
+export function parseInterceptorJson(stdout) {
+  const raw = String(stdout).trim();
+  for (const match of raw.matchAll(/(?:^|\n)(?=[{[])/g)) {
+    const candidate = raw.slice(match.index + (raw[match.index] === '\n' ? 1 : 0));
+    try { return JSON.parse(candidate); } catch { /* A trace prefix is not JSON. */ }
+  }
+  throw new Error('Interceptor did not return a complete JSON response');
+}
+
+async function defaultRun(executable, args) {
+  const { stdout } = await execFileAsync(executable, args, { timeout: 35_000, maxBuffer: 12 * 1024 * 1024 });
+  return parseInterceptorJson(stdout);
+}
+
+function unwrap(reply, verb) {
+  if (!reply || reply.success === false || reply.isError === true) {
+    throw new Error(`Interceptor ${verb} failed: ${JSON.stringify(reply?.error ?? reply?.message ?? reply).slice(0, 500)}`);
+  }
+  return reply.data ?? reply;
+}
+
+function findTabId(value) {
+  if (!value || typeof value !== 'object') return undefined;
+  return value.tabId ?? value.tab?.id ?? value.id;
+}
+
+function findRefs(value, found = []) {
+  if (!value || typeof value !== 'object') return found;
+  if (typeof value.ref === 'string' && /^e\d+(?:_\d+)?$/.test(value.ref)) found.push(value.ref);
+  if (Array.isArray(value)) value.forEach((item) => findRefs(item, found));
+  else for (const [key, item] of Object.entries(value)) if (key !== 'ref') findRefs(item, found);
+  return [...new Set(found)];
+}
+
+async function readManifest(file, sourceId, allowedOrigins, root) {
+  let record;
+  try { record = JSON.parse(await fs.readFile(file, 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  if (record.sourceId !== sourceId) throw new Error('Capture ID does not match its manifest');
+  safeUrl(record.url, allowedOrigins);
+  for (const [pathKey, hashKey] of [
+    ['screenshotPath', 'screenshotSha256'], ['snapshotPath', 'snapshotSha256'],
+  ]) {
+    const evidencePath = record[pathKey];
+    if (path.dirname(evidencePath) !== root || !evidencePath.startsWith(path.join(root, sourceId))) {
+      throw new Error('Capture manifest refers outside the evidence directory');
+    }
+    if (digest(await fs.readFile(evidencePath)) !== record[hashKey]) throw new Error('Capture hash mismatch');
+  }
+  return { ...record, preview: preview(await fs.readFile(record.snapshotPath, 'utf8')), reused: true };
+}
+
+async function writeExclusive(file, content) {
+  const handle = await fs.open(file, 'wx', 0o600);
+  try { await handle.writeFile(content); await handle.sync(); }
+  finally { await handle.close(); }
+}
+
+async function writeAtomic(file, content) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  await writeExclusive(temporary, content);
+  try { await fs.rename(temporary, file); }
+  finally { await fs.rm(temporary, { force: true }); }
+}
+
+/**
+ * Use Interceptor's extension in the existing Chromium profile. The mapper owns a
+ * named background tab group, so it shares login/extensions without acting on the
+ * person's foreground tab. No --any-tab or implicit active-tab fallback is used.
+ */
+export function createInterceptorBrowserExtension(config, { run = defaultRun } = {}) {
+  const settings = config.interceptor;
+  if (!settings?.contextId || !settings?.group || !/^[A-Za-z0-9_-]{1,32}$/.test(settings.group)) {
+    throw new Error('interceptor.contextId and a bounded group are required');
+  }
+  if (!settings.authProbe?.url || !settings.authProbe?.pathPrefix || !settings.authProbe?.requiredText) {
+    throw new Error('interceptor.authProbe requires a guarded URL, pathPrefix, and requiredText');
+  }
+  if (!path.isAbsolute(config.evidenceRoot)) throw new Error('evidenceRoot must be absolute');
+  if (!Array.isArray(config.allowedOrigins) || !config.allowedOrigins.length) {
+    throw new Error('allowedOrigins must contain exact origins');
+  }
+  const allowedOrigins = new Set(config.allowedOrigins.map((value) => new URL(value).origin));
+  const root = path.resolve(config.evidenceRoot, config.jobId ? `job-${digest(config.jobId).slice(0, 16)}` : '.');
+  const executable = settings.executable ?? 'interceptor';
+  let tabId;
+  let authenticated = false;
+
+  async function command(verb, args = [], { tab = tabId, json = true } = {}) {
+    const flags = [...(json ? ['--json'] : []), '--context', settings.contextId, '--group', settings.group];
+    if (tab !== null && tab !== undefined) flags.push('--tab', String(tab));
+    const reply = await run(executable, [verb, ...args, ...flags]);
+    if (verb === 'read' && reply.warning) throw new Error(`Interceptor read is inconsistent: ${String(reply.warning).slice(0, 200)}`);
+    return unwrap(reply, verb);
+  }
+
+  async function tabs() {
+    const data = await command('tabs', [], { tab: null });
+    const list = Array.isArray(data) ? data : data.tabs;
+    if (!Array.isArray(list)) throw new Error('Interceptor tabs reply lacks a tab list');
+    return list;
+  }
+
+  function ownTab(list) {
+    const matching = list.filter((item) => item.managed &&
+      JSON.stringify(item.group ?? '').includes(settings.group));
+    if (matching.length > 1) throw new Error('Multiple tabs exist in the mapper group; choose an explicit tab');
+    return matching[0];
+  }
+
+  async function recoverTab() {
+    if (tabId !== undefined) return;
+    const recovered = ownTab(await tabs());
+    if (recovered) {
+      safeUrl(recovered.url, allowedOrigins);
+      tabId = recovered.id;
+    }
+  }
+
+  async function current() {
+    await recoverTab();
+    if (tabId === undefined) throw new Error('No mapper tab is open; observe a scoped URL first');
+    const tab = (await tabs()).find((item) => String(item.id) === String(tabId));
+    if (!tab) throw new Error('Mapper tab disappeared; do not fall back to another tab');
+    if (!tab.managed) throw new Error('Mapper tab is no longer Interceptor-managed');
+    safeUrl(tab.url, allowedOrigins);
+    return tab;
+  }
+
+  async function selected(url, navigate) {
+    if (url) safeUrl(url, allowedOrigins);
+    await recoverTab();
+    if (!authenticated && (!navigate || !url)) {
+      throw new Error('Observe a scoped URL with an authenticated probe before using this tab');
+    }
+    if (tabId === undefined) {
+      const before = new Set((await tabs()).map((item) => String(item.id)));
+      const probe = settings.authProbe;
+      safeUrl(probe.url, allowedOrigins);
+      const opened = await command('open', [probe.url], { tab: null });
+      const after = await tabs();
+      const fromReply = findTabId(opened);
+      const candidate = after.find((item) => String(item.id) === String(fromReply))
+        ?? after.find((item) => !before.has(String(item.id)) && item.managed && allowedOrigins.has(new URL(item.url).origin));
+      if (!candidate || !candidate.managed) throw new Error('Interceptor did not identify a managed mapper tab');
+      tabId = candidate.id;
+    }
+    if (!authenticated) {
+      const probe = settings.authProbe;
+      const page = await current();
+      if (page.url !== probe.url) await command('navigate', [probe.url]);
+      const guarded = await current();
+      if (!new URL(guarded.url).pathname.startsWith(probe.pathPrefix)) throw new Error('Authenticated probe redirected or failed');
+      const read = await command('read', ['--full']);
+      if (!JSON.stringify(read).includes(probe.requiredText)) {
+        throw new Error('Authenticated probe did not show its required UI text');
+      }
+      authenticated = true;
+    }
+    if (url && navigate) {
+      const tab = await current();
+      if (safeUrl(tab.url, allowedOrigins) !== safeUrl(url, allowedOrigins)) {
+        await command('navigate', [url]);
+      }
+    }
+    const tab = await current();
+    if (url && !navigate && safeUrl(tab.url, allowedOrigins) !== safeUrl(url, allowedOrigins)) {
+      throw new Error('Requested page is not open; use observe_page to navigate');
+    }
+    return tab;
+  }
+
+  const listPages = defineTool({
+    name: 'list_scoped_pages',
+    description: 'List the mapper-owned scoped tab in the existing signed-in browser profile. The user\'s other tabs are never selected.',
+    parameters: obj({}), replay: 'safe',
+    execute: async () => {
+      await recoverTab();
+      if (!authenticated) return output({ pages: [], note: 'Observe a scoped URL to verify the authenticated profile and open a managed background tab.' });
+      const tab = await current();
+      return output({ pages: [{ url: safeUrl(tab.url, allowedOrigins), title: preview(tab.title ?? '').slice(0, 200) || 'Untitled page' }] });
+    },
+  });
+
+  const observe = defineTool({
+    name: 'observe_page',
+    description: 'Capture a scoped view through Interceptor in the existing signed-in Chromium profile. Use a stable sourceId. Returns hashed screenshot and redacted tree/text evidence; no outcome assertion.',
+    parameters: obj({ sourceId: str(), url: str() }), replay: 'safe',
+    execute: async ({ sourceId, url }) => {
+      if (!SOURCE_ID.test(sourceId)) throw new Error('sourceId must be a short stable identifier');
+      if (url) safeUrl(url, allowedOrigins);
+      await fs.mkdir(root, { recursive: true, mode: 0o700 });
+      const manifestPath = path.join(root, `${sourceId}.json`);
+      const existing = await readManifest(manifestPath, sourceId, allowedOrigins, root);
+      if (existing) return output(existing);
+      const screenshotPath = path.join(root, `${sourceId}.png`);
+      const snapshotPath = path.join(root, `${sourceId}.snapshot.txt`);
+      for (const file of [screenshotPath, snapshotPath]) {
+        try { await fs.access(file); throw new Error(`Incomplete capture already exists: ${file}`); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      const tab = await selected(url, true);
+      const read = await command('read', ['--full']);
+      const snapshot = redactText(JSON.stringify(read, null, 2));
+      const readUrl = (await current()).url;
+      await writeExclusive(screenshotPath, Buffer.alloc(0)); // Preserve 0600 when the CLI writes the image.
+      await command('screenshot', ['--out', screenshotPath], { json: false });
+      const screenshot = await fs.readFile(screenshotPath);
+      const recorded = await current();
+      if (readUrl !== recorded.url) throw new Error('Page navigated between text and screenshot captures');
+      if (!screenshot.length) throw new Error('Interceptor wrote an empty screenshot');
+      const capturedAt = new Date().toISOString();
+      const record = {
+        sourceId, url: safeUrl(recorded.url, allowedOrigins),
+        title: preview(recorded.title ?? tab.title ?? '').slice(0, 200) || 'Untitled page', capturedAt,
+        screenshotPath, screenshotSha256: digest(screenshot),
+        snapshotPath, snapshotSha256: digest(Buffer.from(snapshot)),
+        browserBackend: 'interceptor', fullUrlSha256: digest(Buffer.from(recorded.url)),
+      };
+      await writeExclusive(snapshotPath, snapshot);
+      await writeExclusive(manifestPath, JSON.stringify(record, null, 2) + '\n');
+      return output({ ...record, preview: preview(snapshot), reused: false });
+    },
+  });
+
+  const listLinks = defineTool({
+    name: 'list_scoped_links',
+    description: 'List visible same-origin links from the mapper-owned tab. Query and fragment values and external links are omitted.',
+    parameters: obj({ url: str() }), replay: 'safe',
+    execute: async ({ url }) => {
+      const tab = await selected(url, false);
+      const raw = await command('links');
+      const entries = Array.isArray(raw) ? raw : raw.links ?? raw.items;
+      if (!Array.isArray(entries)) throw new Error('Interceptor links reply lacks an array');
+      const links = [];
+      for (const link of entries.slice(0, 300)) {
+        if (link.visible === false) continue;
+        const href = link.href ?? link.url;
+        if (!href) continue;
+        try {
+          const destination = new URL(href, tab.url);
+          if (destination.origin !== new URL(tab.url).origin) continue;
+          links.push({ href: safeUrl(destination.href, allowedOrigins),
+            accessibleText: preview(String(link.text ?? link.name ?? link.label ?? '')).slice(0, 200) || '[unlabelled link]' });
+        } catch { /* Exclude malformed or external links. */ }
+        if (links.length === 100) break;
+      }
+      return output({ url: safeUrl(tab.url, allowedOrigins), links,
+        scanned: Math.min(entries.length, 300), truncated: entries.length > 300 || links.length === 100 });
+    },
+  });
+
+  const interact = defineTool({
+    name: 'interact_page',
+    description: 'Act on one element in the managed tab after a verified before capture. A started receipt blocks uncertain duplicate delivery; capture and record the result separately.',
+    parameters: obj({ interactionId: str(), beforeSourceId: str(), url: str(), action: str(), selector: str(), value: str() }),
+    execute: async ({ interactionId, beforeSourceId, url, action, selector, value }) => {
+      if (!SOURCE_ID.test(interactionId) || !SOURCE_ID.test(beforeSourceId)) throw new Error('Stable interactionId and beforeSourceId are required');
+      if (!selector || selector.length > 500) throw new Error('A bounded CSS selector is required');
+      if (!['click', 'fill', 'press', 'select'].includes(action)) throw new Error('Unsupported browser action');
+      if (value.length > 1000) throw new Error('Interaction value is too long');
+      await fs.mkdir(root, { recursive: true, mode: 0o700 });
+      const before = await readManifest(path.join(root, `${beforeSourceId}.json`), beforeSourceId, allowedOrigins, root);
+      if (!before) throw new Error('beforeSourceId must name a verified prior observation');
+      const receiptPath = path.join(root, `${interactionId}.interaction.json`);
+      let prior;
+      try { prior = JSON.parse(await fs.readFile(receiptPath, 'utf8')); }
+      catch (error) { if (error.code !== 'ENOENT') throw new Error('Interaction receipt is unreadable; outcome is uncertain'); }
+      if (prior) {
+        if (prior.interactionId !== interactionId || prior.beforeSourceId !== beforeSourceId || prior.action !== action || prior.selector !== selector) {
+          throw new Error('Interaction ID already belongs to a different action');
+        }
+        if (prior.status !== 'performed') throw new Error('Interaction started but its outcome is uncertain; inspect before continuing');
+        return output({ interactionId, beforeSourceId, interactionReceiptPath: receiptPath,
+          interactionReceiptSha256: digest(await fs.readFile(receiptPath)), performedAt: prior.performedAt,
+          url: prior.resultUrl, reused: true });
+      }
+      const tab = await selected(url, false);
+      if (safeUrl(tab.url, allowedOrigins) !== before.url) throw new Error('Current URL differs from the before observation');
+      if (before.fullUrlSha256 && digest(Buffer.from(tab.url)) !== before.fullUrlSha256) {
+        throw new Error('Current URL, including query, differs from the before observation');
+      }
+      const query = await command('query', [selector]);
+      const count = query.count ?? query.total ?? query.matches?.length;
+      const refs = findRefs(query);
+      if (count !== 1 || refs.length !== 1) throw new Error('Selector must match exactly one element');
+      const started = { interactionId, beforeSourceId, status: 'started', url: before.url,
+        action, selector, startedAt: new Date().toISOString() };
+      await writeExclusive(receiptPath, JSON.stringify(started, null, 2) + '\n');
+      if (action === 'click') await command('act', [refs[0]]);
+      else if (action === 'fill') await command('type', [refs[0], value]);
+      else if (action === 'select') await command('select', [refs[0], value]);
+      else {
+        await command('focus', [refs[0]]);
+        await command('keys', [value]);
+      }
+      const resultTab = await current();
+      const performedAt = new Date().toISOString();
+      const completed = { ...started, status: 'performed', performedAt,
+        resultUrl: safeUrl(resultTab.url, allowedOrigins) };
+      const receipt = JSON.stringify(completed, null, 2) + '\n';
+      await writeAtomic(receiptPath, receipt);
+      return output({ interactionId, beforeSourceId, interactionReceiptPath: receiptPath,
+        interactionReceiptSha256: digest(Buffer.from(receipt)), performedAt, url: completed.resultUrl,
+        result: 'performed; capture a new observation', reused: false });
+    },
+  });
+
+  const extension = defineExtension({ name: 'quest-browser-interceptor',
+    tools: [listPages, listLinks, observe, interact] });
+  Object.defineProperty(extension, 'close', { value: async () => { /* Preserve the managed tab for review. */ } });
+  return extension;
+}
