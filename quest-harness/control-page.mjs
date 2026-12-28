@@ -60,7 +60,7 @@ export async function readVerifiedControlPage({
       key: item.key, role: item.role, label: item.label,
       disabled: item.disabled, riskHint: item.riskHint,
       evidenceIds: item.evidenceIds.slice(0, 3),
-      captureSourceIds: item.captureSourceIds.slice(0, 3),
+      captureSourceIds: (item.captureSourceIds ?? []).slice(0, 3),
     })),
     ambiguousActions: frontier.ambiguousInteractions
       .filter((item) => item.routeKey === routeKey).slice(0, 5)
