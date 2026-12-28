@@ -109,11 +109,13 @@ function sourceParts(value) {
  * establish that any control is safe to activate or that a workflow completed.
  */
 export async function deriveControlFrontier({ origin, evidenceRoot, observations, interactions = [],
-  maxObservations = 200, maxInteractions = 200, maxControls = 250 }) {
+  maxObservations = 200, maxInteractions = 200, maxControls = 250, controlAfterKey = '' }) {
   const parsedOrigin = new URL(origin);
   if (!['http:', 'https:'].includes(parsedOrigin.protocol) || parsedOrigin.origin !== origin ||
       parsedOrigin.pathname !== '/' || parsedOrigin.search || parsedOrigin.hash ||
-      !path.isAbsolute(evidenceRoot) || !Array.isArray(observations) || !Array.isArray(interactions)) {
+      !path.isAbsolute(evidenceRoot) || !Array.isArray(observations) || !Array.isArray(interactions) ||
+      !Number.isInteger(maxControls) || maxControls < 1 || maxControls > 1000 ||
+      (controlAfterKey && !/^[a-f0-9]{20}$/.test(controlAfterKey))) {
     throw new Error('Exact origin, absolute evidenceRoot, and evidence rows are required');
   }
   const root = await realpath(evidenceRoot);
@@ -201,13 +203,24 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
         'hash_mismatch' : 'unverified_receipt' });
     }
   }
-  const routeRows = [...routes.values()].sort((a, b) => a.key.localeCompare(b.key)).map((route) => ({
-    key: route.key, observationIds: route.observationIds.sort(),
-    controls: [...route.controls.values()].sort((a, b) => a.key.localeCompare(b.key))
-      .slice(0, maxControls),
-    controlCount: route.controls.size, controlsTruncated: route.controlsTruncated || route.controls.size > maxControls,
-    capturesWithoutParsedControls: route.capturesWithoutParsedControls,
-  }));
+  const routeRows = [...routes.values()].sort((a, b) => a.key.localeCompare(b.key)).map((route) => {
+    const allControls = [...route.controls.values()].sort((a, b) => a.key.localeCompare(b.key));
+    const cursorIndex = controlAfterKey ? allControls.findIndex((item) => item.key === controlAfterKey) : -1;
+    const cursorValid = !controlAfterKey || cursorIndex >= 0;
+    const start = cursorIndex < 0 ? 0 : cursorIndex + 1;
+    const controls = allControls.slice(start, start + maxControls);
+    const controlsFingerprint = hash(JSON.stringify(allControls.map((item) =>
+      [item.key, [...item.evidenceIds].sort()])));
+    return {
+      key: route.key, observationIds: route.observationIds.sort(),
+      controls, controlCount: allControls.length, controlsFingerprint,
+      cursorValid, moreControlsAfter: allControls.length > start + controls.length,
+      parsedControlsTruncated: route.controlsTruncated,
+      controlsTruncated: route.controlsTruncated || start > 0 ||
+        allControls.length > start + controls.length,
+      capturesWithoutParsedControls: route.capturesWithoutParsedControls,
+    };
+  });
   return { routes: routeRows, ambiguousInteractions, failures,
     observationsScanned: boundedObservations.length, observationsVerified: verified.size,
     interactionsScanned: boundedInteractions.length,
