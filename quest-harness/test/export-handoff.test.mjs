@@ -66,7 +66,8 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
     assert.equal(result.audit.unlinkedInteractions, 1);
     assert.equal(result.claims[0].standing, 'candidate');
     assert.deepEqual(result.artifacts.map((item) => item.status), ['verified', 'verified']);
-    assert.equal(result.audit.independentReview, 'not performed');
+    assert.equal(result.audit.independentReview, 'no accepted reviewer claim recorded');
+    assert.equal(result.audit.claimReview.activeByReviewer, 0);
     assert.equal(result.audit.evidenceReferencesComplete, false);
     assert.deepEqual(result.audit.evidenceReferences, {
       missingCaseEvidence: [],
@@ -80,6 +81,32 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
     assert.equal(encoded.includes('secret@example.com'), false);
     assert.equal(encoded.includes('sensitive-person'), false);
     assert.equal(encoded.includes('private screenshot bytes'), false);
+    rows.claims[0].standing = 'active';
+    rows.claims[0].history = [{ from: 'candidate', to: 'active',
+      reason: 'Verified visible location for secret@example.com',
+      by: { source: 'app_explorer', name: 'quest-reviewer' },
+      at: '2026-12-29T12:00:00.000Z' }];
+    inventory.frontier.controls = { status: 'verified_leads', routeCount: 1,
+      routes: [{ key: '/profile?tab=location', controlCount: 1,
+        capturesWithoutParsedControls: 0, controlsTruncated: false,
+        controls: [{ key: 'a'.repeat(20), role: 'button',
+          label: 'Edit secret@example.com', disabled: false,
+          riskHint: 'unknown_effect', evidenceIds: ['ui_observation:map_first'] }] }],
+      ambiguousInteractions: [], failures: { count: 0, sample: [] },
+      observationsScanned: 1, observationsVerified: 1,
+      unparsedCaptureCount: 0, parsingIncomplete: false, truncated: false };
+    const reviewed = await assembleHandoff(data);
+    assert.equal(reviewed.audit.independentReview, 'partial recorded claim acceptance');
+    assert.equal(reviewed.audit.claimReview.activeByReviewer, 1);
+    assert.equal(reviewed.audit.claimReview.recordedReviewerEvents, 1);
+    assert.equal(reviewed.claims[0].reviewerEvents[0].reason,
+      'Verified visible location for [email]');
+    assert.equal(reviewed.inventory.frontier.controls.routes[0].controls[0].label,
+      'Edit [email]');
+    assert.equal(JSON.stringify(reviewed).includes('secret@example.com'), false);
+    rows.claims[0].standing = 'candidate';
+    delete rows.claims[0].history;
+    delete inventory.frontier.controls;
     rows.captures.push({ id: 'captured_in:map_missing', in: 'interaction_occurrence:map_action',
       out: 'artifact:map_missing', position: 1 });
     rows.supports.push({ in: 'claim:map_missing', out: 'ui_observation:map_first' });
