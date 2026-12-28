@@ -402,7 +402,8 @@ export function createGoalControlCoordinatorExtension({
       if (!SLICE.test(args.sliceId)) throw new Error('sliceId must be a short stable slug');
       const { state, page } = await checked(args);
       if (page.status !== 'verified_leads' || !page.returned ||
-          page.pageToken !== args.pageToken) {
+          page.pageToken !== args.pageToken ||
+          typeof page.snapshotCutoff !== 'string') {
         throw new Error('Inspect a current nonempty verified page before delegating it');
       }
       const entryRoute = state.entryRoute;
