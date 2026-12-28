@@ -58,6 +58,21 @@ test("rejects changed or out-of-root evidence before a database write", async ()
   assert.equal(calls, 0);
 });
 
+test("required capture manifest must agree with observed metadata before a database write", async () => {
+  const { config, args } = await fixture();
+  config.requireManifest = true;
+  const manifest = path.join(config.evidenceRoot, `${args.sourceId}.json`);
+  await writeFile(manifest, JSON.stringify({
+    sourceId: args.sourceId, url: args.url, title: "Wrong title", capturedAt: args.capturedAt,
+    screenshotPath: args.screenshotPath, screenshotSha256: args.screenshotSha256,
+    snapshotPath: args.snapshotPath, snapshotSha256: args.snapshotSha256,
+  }));
+  let calls = 0;
+  config.fetchImpl = () => { calls++; throw new Error("unexpected database call"); };
+  await assert.rejects(recordMapPresence(config, args), /manifest title does not match/);
+  assert.equal(calls, 0);
+});
+
 test("writes one candidate with evidence links and returns verification summaries", async () => {
   const { config, args } = await fixture();
   const bodies = [];
@@ -131,6 +146,7 @@ test("read context is bounded and redacts personal labels", async () => {
       [{ id: "ui_state:s1", parent: "screen:s1", slug: "default", name: "Call +1 415 555 0123" }],
       [{ id: "coverage_case:c1", source_id: "case-1", area: "explore", label: "alice@example.com", status: "unvisited", reason: "" }],
       { number: 3, gaps: [{ gap: "untried controls", id: "screen:s1", record: "alice@example.com", would_close_it: "Try controls" }] },
+      [],
     ];
     return { ok: true, json: async () => results.map((result) => ({ status: "OK", result })) };
   };
@@ -145,5 +161,38 @@ test("read context is bounded and redacts personal labels", async () => {
   assert.doesNotMatch(JSON.stringify(context), /alice@example\.com|415 555 0123/);
   assert.match(query, /LIMIT 51/);
   assert.match(query, /records: 20/);
+  assert.match(query, /in\.standing AS standing FROM covers/);
   assert.doesNotMatch(query, /SELECT \*/);
+});
+
+test("labels raw definitions by existence claim standing without accepting candidates", async () => {
+  const { config } = await fixture();
+  config.fetchImpl = async () => {
+    const results = [
+      [
+        { id: "screen:accepted", slug: "accepted" },
+        { id: "screen:unclaimed", slug: "unclaimed" },
+      ],
+      [
+        { id: "ui_state:accepted", parent: "screen:accepted", slug: "accepted" },
+        { id: "ui_state:tentative", parent: "screen:accepted", slug: "tentative" },
+        { id: "ui_state:withdrawn", parent: "screen:accepted", slug: "withdrawn" },
+        { id: "ui_state:other_field", parent: "screen:accepted", slug: "other-field" },
+      ],
+      [], { number: 0, gaps: [] },
+      [
+        { out: "screen:accepted", values: ["existence"], standing: "active" },
+        { out: "ui_state:accepted", values: "all", standing: "active" },
+        { out: "ui_state:tentative", values: ["existence"], standing: "candidate" },
+        { out: "ui_state:withdrawn", values: ["existence"], standing: "withdrawn" },
+        { out: "ui_state:other_field", values: ["recognition_note"], standing: "active" },
+      ],
+    ];
+    return { ok: true, json: async () => results.map((result) => ({ status: "OK", result })) };
+  };
+  const context = await readMapContext(config);
+  assert.deepEqual(context.screens.map((item) => item.definitionStanding), ["active", "unclaimed"]);
+  assert.deepEqual(context.states.map((item) => item.definitionStanding),
+    ["active", "candidate", "withdrawn", "unclaimed"]);
+  assert.equal(context.more.definitionClaims, false);
 });
