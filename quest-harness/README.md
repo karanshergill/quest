@@ -126,8 +126,8 @@ operator's `evidenceRoot`; a fresh reviewer needs access to that directory
 to inspect the referenced captures. The JSON alone is not a portable copy of
 the evidence or a completeness claim. It flags artifacts without stored digests,
 includes bounded redacted control leads, and records reviewer acceptances from
-claim history. The audit distinguishes accepted claims from inconclusive or
-declined reviews, which are not yet durably recorded. A fresh reviewer should
+claim history. The audit distinguishes accepted claims in claim history from scoped declined
+and inconclusive decisions stored in `quest_review_decision`. A fresh reviewer should
 compare the map with an independent coverage inventory and inspect verified
 captures before drawing broader conclusions.
 
@@ -139,7 +139,18 @@ has no browser or mapper authoring tools. `mapper-review.mjs` verifies exact
 case-linked occurrence records, artifact digests, capture manifests and, for
 navigation, the before/action/after receipt. It accepts only narrow observed
 presence or visible UI navigation claims with concrete quotes from each
-snapshot. Missing digests, ambiguous UI changes, or insufficient previews leave
-the claim candidate. A review does not reconcile an inventory case. The root
+snapshot. Declined or inconclusive reviews write an evidence-linked decision to
+the auxiliary audit table and leave the claim candidate. A review does not
+reconcile an inventory case. The root
 reports remaining cases and candidates after the review pass. Other roles,
 server effects, and durable outcomes remain unknown without their own evidence.
+
+Install the auxiliary review audit schema once on the remote operator machine
+after the main application mapping schema:
+
+```sh
+node install-review-schema.mjs
+```
+
+The installer uses the private operator configuration and reports only schema
+status. It can be rerun. It does not alter claim standing or close map gaps.
