@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { readMapContext, recordMapPresence } from '../mapper-db.mjs';
 import { recordMapUiTransition } from '../mapper-transition.mjs';
 import { recordMapCaseProgress } from '../mapper-case.mjs';
-import { bootstrapDomainScope, resolveDomainScope } from '../mapper-bootstrap.mjs';
+import { bootstrapDomainScope, registerDiscoveredCase, resolveDomainScope } from '../mapper-bootstrap.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const password = 'quest-fixture-only';
@@ -241,6 +241,34 @@ try {
   assert.equal(freshCases[0].discovered_capture_sha256,
     sha(await readFile(path.join(bootstrapRoot, 'fresh-entry.json'))));
   assert.equal(freshRelation.length, 1);
+  const entryManifest = JSON.parse(await readFile(path.join(bootstrapRoot, 'fresh-entry.json'), 'utf8'));
+  const autonomousConfig = {
+    ...bootstrapConfig, applicationId: fresh.applicationId, contextId: fresh.contextId,
+    scopeId: fresh.scopeId, allowedOrigin: fresh.origin, caseIds: [], requireManifest: true,
+  };
+  const entryPresence = await recordMapPresence(autonomousConfig, {
+    ...entryManifest, screenId: fresh.entryCase.screenId.split(':')[1],
+    stateSlug: 'observed-entry', stateName: 'Observed entry',
+  });
+  const entryProgress = await recordMapCaseProgress(autonomousConfig, {
+    caseSourceId: fresh.entryCase.caseSourceId, evidenceIds: [entryPresence.observation],
+  });
+  assert.equal(entryProgress.status, 'observed_unmapped');
+  assert.equal(entryProgress.observedContext, `observation_context:${fresh.contextId}`);
+  await bootstrapCapture('fresh-detail', 'https://fresh.example.test/detail');
+  const detailInput = {
+    domain: 'fresh.example.test', captureSourceId: 'fresh-detail',
+    caseSourceId: 'detail.view', area: 'detail', label: 'Detail view',
+    screenSlug: 'detail', screenName: 'Detail',
+  };
+  const discovered = await registerDiscoveredCase(bootstrapConfig, detailInput);
+  const repeatedDiscovery = await registerDiscoveredCase(bootstrapConfig, detailInput);
+  assert.equal(discovered.caseId, repeatedDiscovery.caseId);
+  assert.match(discovered.screenId, /^screen:/);
+  await bootstrapCapture('fresh-detail-other', 'https://fresh.example.test/detail');
+  await assert.rejects(registerDiscoveredCase(bootstrapConfig, {
+    ...detailInput, captureSourceId: 'fresh-detail-other',
+  }), /provenance differs/);
 
   // An existing app/site/host is reused while its manually seeded scope and
   // account context remain separate from autonomous browser discovery.
