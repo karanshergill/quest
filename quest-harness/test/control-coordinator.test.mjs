@@ -64,7 +64,11 @@ test('root delegates only the inspected verified page to an isolated mapper', as
     const request = { type: 'input', content: 'Inspect controls', requestId: 'control-page-1' };
     const settled = await (await root.submit(request, context)).wait(context);
     assert.equal(settled.status, 'done');
-    assert.equal(captured.length, 1);
+    const diagnosticEntries = await root.entries({}, 100, undefined, context);
+    const diagnostic = diagnosticEntries.items.filter((entry) => ToolResultEntry.is(entry))
+      .map((entry) => ({ name: entry.model?.[0]?.toolName,
+        text: entry.model?.[0]?.content?.find((part) => part.type === 'text')?.text }));
+    assert.equal(captured.length, 1, JSON.stringify(diagnostic));
     assert.equal(captured[0].mode, 'discover');
     assert.deepEqual(captured[0].focusStates[0].controlLeads, [lead]);
     assert.equal(captured[0].focusStates[0].controlPage.nextCursor, 'next-token');
