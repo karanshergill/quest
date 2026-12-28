@@ -103,9 +103,16 @@ interactions, verifies artifact bytes against stored SHA-256 and same-job
 manifests/receipts, then lists visible control roles and ambiguous actions on
 the same route. The coordinator passes a bounded sample to mapper children as
 leads for fresh live inspection. A listed control has not necessarily been
-exercised and its risk hint is not permission to perform an action. Truncation
-and verification failures remain explicit; route coverage and control leads
-are reported separately from accepted claims.
+exercised and its risk hint is not permission to perform an action. The live
+inventory reports its 160-capture window in `sourceWindow` and
+`sourceTruncated`. Receipt endpoints that exist in the scoped read but fall
+outside this verification window appear in `outOfWindowInteractions`, separate
+from genuine artifact or endpoint verification failures. The list of
+`unrepresentedObservedStates` identifies observed routes absent from verified
+control leads; it is a coverage gap, not evidence that those routes have no
+controls. `newerEvidenceDeferred` is null on the live inventory and applies
+to frozen cursor pages. Route coverage and control leads are reported
+separately from accepted claims.
 
 When a route has more than the inventory's first twelve controls, the root
 uses `inspect_control_page` with `pageToken: "start"`, follows the returned
