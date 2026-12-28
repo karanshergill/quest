@@ -50,10 +50,18 @@ Create a private job JSON file outside the repository:
     "scope": "mapping_scope:pilot",
     "caseIds": ["explore.search"]
   },
-  "model": { "provider": "openai", "modelId": "gpt-6-sol" },
+  "model": { "provider": "openai-codex", "modelId": "gpt-6.2-sol" },
   "storageFile": "/home/me/.local/share/quest-harness/agent.sqlite",
   "browser": {
-    "cdpUrl": "http://127.0.0.1:9222",
+    "interceptor": {
+      "contextId": "<interceptor contexts --json ID>",
+      "group": "quest_mercor_001",
+      "authProbe": {
+        "url": "https://work.mercor.com/profile?tab=location",
+        "pathPrefix": "/profile",
+        "requiredText": "Settings"
+      }
+    },
     "allowedOrigins": ["https://work.mercor.com"],
     "evidenceRoot": "/home/me/.local/share/quest-pilot/mapper-evidence"
   },
@@ -72,15 +80,24 @@ Create a private job JSON file outside the repository:
 }
 ```
 
-The browser can instead use `launch: { "userDataDir": "/private/browser-profile",
-"headless": false }` for a dedicated profile. Point CDP at an existing
-authorized browser session when mapping the signed-in account. Do not put
+The adapter opens its own Interceptor-managed background tab in that profile;
+login cookies and extensions are shared. The probe must pass before capture or
+database import. It never acts on the person's unmanaged foreground tab. Keep
+the group label unique to one mapping lane (1–32 letters, digits, `_` or `-`).
+It places each job's captures in a stable private subdirectory, so source IDs
+from separate mapping jobs cannot overwrite each other. The named group stays
+open after the run for review. The `tab` query parameter is kept when it is a
+short UI slug; search terms, fragments, and other query values are omitted from
+model-facing URLs.
+The existing `launch: { "userDataDir": "/private/browser-profile", "headless":
+false }` or `cdpUrl` options remain available for disposable fixtures. Do not put
 model or database secrets in the job's prompt. `passwordFile` is read by
 the harness; `QUEST_SURREAL_PASSWORD` is an alternative. The default
 model runtime reads Pi's saved provider login in `~/.pi/agent/auth.json`
-or the provider's environment key. Authenticate in the VPS terminal with
-`pi auth login <provider>` and set `model.provider` and `model.modelId` to
-an available model. Keep credentials out of the job file.
+or the provider's environment key. In Pi's interactive terminal, use `/login`
+to choose OpenAI Codex, then set `model.provider` to `openai-codex` and
+`model.modelId` to an available model from `pi --list-models`. Keep credentials
+out of the job file.
 
 ```sh
 node coordinator.mjs /private/path/job.json
