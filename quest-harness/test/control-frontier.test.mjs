@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { controlsFromSnapshot, deriveControlFrontier } from '../control-frontier.mjs';
+
+const hash = (value) => createHash('sha256').update(value).digest('hex');
+const origin = 'https://fixture.example';
+
+test('extracts interactive roles without arbitrary page text', () => {
+  const parsed = controlsFromSnapshot(JSON.stringify({ tree:
+    '- heading "Welcome"\n- button "Filter"\n- tab "Unread"\n- button "Start application"\n- button "Delete" [disabled]\n- paragraph: private name' }));
+  assert.deepEqual(parsed.controls.map(({ role, label, disabled }) => [role, label, disabled]), [
+    ['button', 'Filter', false], ['tab', 'Unread', false],
+    ['button', 'Start application', false], ['button', 'Delete', true],
+  ]);
+});
+
+test('verified same-route controls and actions remain leads, not safe or completed effects', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'quest-control-'));
+  const jobId = 'quest_fixture.slice';
+  const dir = path.join(root, `job-${hash(jobId).slice(0, 16)}`);
+  await mkdir(dir);
+  const observations = [];
+  try {
+    for (const [index, tree] of [
+      ['one', { tree: '- button "Filter"\n- tab "Unread"\n- button "Start application"\n- button "Delete" [disabled]', text: 'secret@example.com' }],
+      ['two', { tree: '- button "Filter"\n- tab "Unread"\n- button "Start application"\n- button "Delete" [disabled]' }],
+    ]) {
+      const snapshot = Buffer.from(JSON.stringify(tree));
+      const screenshot = Buffer.from(`image-${index}`);
+      const snapshotPath = path.join(dir, `${index}.snapshot.txt`);
+      const screenshotPath = path.join(dir, `${index}.png`);
+      const url = `${origin}/explore?tab=list&secret=hidden`;
+      await writeFile(snapshotPath, snapshot);
+      await writeFile(screenshotPath, screenshot);
+      const manifest = { sourceId: index, url, snapshotPath, screenshotPath,
+        snapshotSha256: hash(snapshot), screenshotSha256: hash(screenshot) };
+      await writeFile(path.join(dir, `${index}.json`), JSON.stringify(manifest));
+      observations.push({ evidenceId: `ui_observation:map_${index}`, sourceId: `${jobId}/${index}`,
+        url, snapshotPath, screenshotPath,
+        snapshotSha256: manifest.snapshotSha256, screenshotSha256: manifest.screenshotSha256 });
+    }
+    const receipt = { interactionId: 'filter', beforeSourceId: 'one', status: 'performed',
+      url: observations[0].url, resultUrl: observations[1].url, action: 'click', selector: 'ref:e1' };
+    const receiptPath = path.join(dir, 'filter.interaction.json');
+    const receiptBytes = Buffer.from(JSON.stringify(receipt));
+    await writeFile(receiptPath, receiptBytes);
+    const interaction = { evidenceId: 'interaction_occurrence:map_filter',
+      sourceId: `${jobId}/filter`, beforeEvidenceId: observations[0].evidenceId,
+      afterEvidenceId: observations[1].evidenceId,
+      receiptPath, receiptSha256: hash(receiptBytes) };
+    const result = await deriveControlFrontier({ origin, evidenceRoot: root,
+      observations, interactions: [interaction] });
+    assert.equal(result.observationsVerified, 2);
+    assert.equal(result.routes.length, 1);
+    assert.equal(result.routes[0].key, '/explore?tab=list');
+    assert.equal(result.routes[0].controls.length, 4);
+    assert.deepEqual(result.routes[0].controls.map((control) => control.riskHint).sort(),
+      ['consequential', 'disabled', 'unknown_effect', 'unknown_effect']);
+    assert.ok(result.routes[0].controls.every((control) => control.evidenceIds.length === 2));
+    assert.deepEqual(result.ambiguousInteractions.map((item) => [item.action, item.snapshotChanged, item.effect]),
+      [['click', true, 'requires_review']]);
+    assert.equal(JSON.stringify(result).includes('secret@example.com'), false);
+    assert.equal(JSON.stringify(result).includes('hidden'), false);
+    observations[0].snapshotSha256 = '0'.repeat(64);
+    const tampered = await deriveControlFrontier({ origin, evidenceRoot: root,
+      observations, interactions: [interaction] });
+    assert.equal(tampered.observationsVerified, 1);
+    assert.deepEqual(tampered.failures.map((item) => item.reason),
+      ['hash_mismatch', 'missing_verified_endpoints']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
