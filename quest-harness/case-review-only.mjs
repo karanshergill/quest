@@ -15,6 +15,7 @@ import { createDynamicMapperExtension } from './mapper-dynamic.mjs';
 import { resolveDomainScope } from './mapper-bootstrap.mjs';
 import { inspectPresenceCase, createPresenceCaseReviewExtension } from './case-reconcile.mjs';
 import { inspectCaseContract, createCaseContractReviewExtension } from './case-contract.mjs';
+import { readCaseSplitQueue, createCaseSplitReviewExtension } from './case-split.mjs';
 
 const SIMPLE = /^[a-z][a-z0-9_]{0,79}$/;
 const SOURCE = /^[a-z0-9][a-z0-9._-]{0,159}$/;
@@ -53,6 +54,8 @@ Provide concrete visible quote from each observation, all exact claim/evidence
 IDs and action receipt IDs. Describe the narrow observed UI sequence. Never
 assert permissions, persisted results, unseen branches, or application-wide
 completeness. No browser or mapper tools are available. Do not invent evidence.`;
+const SPLIT_ROOT_INSTRUCTIONS = `You coordinate browser-free partition review. Call inspect_case_review_queue, then delegate_split_case_review for one exact eligible parent at a time. A queue row is only a lead. Child verifies every byte and may leave it open. Report splits and blockers. No browser, mapper, claim acceptance, or reconciliation tools. A split does not prove app completeness.`;
+const SPLIT_CHILD_INSTRUCTIONS = `You independently review one aggregate case. Call inspect_case_split with the delegated caseSourceId as parentSourceId. Review every evidence ID, the verified artifact fingerprint, prior case review IDs, and suggested path/residual assignments. If a complete narrow partition is justified, call record_case_split with exact reviewedEvidenceIds and expectedArtifactFingerprint, narrow generic child labels, and a concrete reason of at least forty characters. Include each performed action once, share endpoint observations only when needed, and keep residual evidence explicitly open. If blocked or uncertain, report the blocker without a write. Do not infer outcomes, permissions, or persistence. No browser or mapper tools.`;
 const id = (value) => typeof value === 'string' ? value :
   value?.tb && value?.id !== undefined ? value.tb + ':' + value.id :
   value?.id !== undefined ? id(value.id) : String(value);
@@ -119,10 +122,13 @@ export function createCaseReviewCoordinatorExtension({ goal, queueReader,
     execute: async (_args) => ({ output: [{ type: 'text',
       text: JSON.stringify(await Promise.all(goal.domains.map(queueReader))) }] }),
   });
-  if (!['presence', 'contract'].includes(reviewMode)) throw new Error('Unknown case review mode');
-  const delegate = defineTool({ name: reviewMode === 'contract' ?
+  if (!['presence', 'contract', 'split'].includes(reviewMode)) throw new Error('Unknown case review mode');
+  const delegate = defineTool({ name: reviewMode === 'split' ?
+    'delegate_split_case_review' : reviewMode === 'contract' ?
     'delegate_case_contract_review' : 'delegate_presence_case_review', replay: 'safe',
-    description: reviewMode === 'contract' ?
+    description: reviewMode === 'split' ?
+      'Spawn one independent browser-free reviewer for aggregate evidence partition.' :
+      reviewMode === 'contract' ?
       'Spawn one independent child to review an exact proposed case contract. No browser or mapper.' :
       'Spawn one independent child for a narrowly eligible single-presence case. No browser or mapper.',
     parameters: obj({ domain: str(), caseSourceId: str() }),
@@ -154,8 +160,8 @@ export function createCaseReviewCoordinatorExtension({ goal, queueReader,
         const child = await tx.createConversation({ ownership: { kind: 'task', taskId: api.taskId } });
         (await tx.doc(ReviewerJobDoc, child.id)).job = job;
         await configure(tx, child.id, { model, extensions: [caseReviewExtension],
-          instructions: reviewMode === 'contract' ? CONTRACT_CHILD_INSTRUCTIONS :
-            CHILD_INSTRUCTIONS, maxTurns });
+          instructions: reviewMode === 'split' ? SPLIT_CHILD_INSTRUCTIONS :
+            reviewMode === 'contract' ? CONTRACT_CHILD_INSTRUCTIONS : CHILD_INSTRUCTIONS, maxTurns });
         return child.id;
       }, context);
       await api.details({ conversationId: childId }, context);
@@ -220,8 +226,10 @@ export async function runCaseReviewGoal(config, {
       scopeId: plan.scopeId, allowedOrigin: 'https://' + job.domain,
       evidenceRoot: config.browser.evidenceRoot, delegatedCaseSourceId: job.caseSourceId,
       reviewJobId: job.jobId };
-    return [reviewMode === 'contract' ?
-      createCaseContractReviewExtension(reviewConfig) :
+    return [reviewMode === 'split' ?
+      createCaseSplitReviewExtension({ ...reviewConfig,
+        delegatedParentSourceId: job.caseSourceId }) :
+      reviewMode === 'contract' ? createCaseContractReviewExtension(reviewConfig) :
       createPresenceCaseReviewExtension(reviewConfig)];
   };
   const dynamic = createDynamicMapperExtension({
@@ -256,8 +264,8 @@ export async function runCaseReviewGoal(config, {
       reviewMode });
     registry.install(coordinator);
     await root.configure({ model, extensions: [coordinator],
-      instructions: reviewMode === 'contract' ? CONTRACT_ROOT_INSTRUCTIONS :
-        ROOT_INSTRUCTIONS,
+      instructions: reviewMode === 'split' ? SPLIT_ROOT_INSTRUCTIONS :
+        reviewMode === 'contract' ? CONTRACT_ROOT_INSTRUCTIONS : ROOT_INSTRUCTIONS,
       maxTurns: config.caseReviewCoordinatorMaxTurns ?? 60 }, context);
     harness.resume();
     const dispatches = async () => root.commit(async (tx) => {
@@ -303,6 +311,16 @@ export async function runCaseReviewGoal(config, {
       reviewsDelegated: delegatedThisGoal.size,
       coordinatorConversationId: root.id, queues };
   } finally { await harness.close(context); }
+}
+/** Domain-only browser-free partition review; every child remains open. */
+export async function runCaseSplitGoal(config, options = {}) {
+  return runCaseReviewGoal({ ...config,
+    maxCasesPerReviewGoal: config.maxCasesPerSplitGoal ?? 4,
+    caseReviewerMaxTurns: config.caseSplitReviewerMaxTurns ?? 8,
+    caseReviewStorageFile: config.caseSplitStorageFile ??
+      path.join(homedir(), '.local', 'share', 'quest-harness', 'case-split-agent.sqlite'),
+  }, { ...options, reviewMode: 'split',
+    readQueue: options.readQueue ?? readCaseSplitQueue });
 }
 /** Default pilot path: independently review mapper-proposed multi-evidence cases. */
 export async function runContractReviewGoal(config, options = {}) {
