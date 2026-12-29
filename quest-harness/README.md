@@ -110,6 +110,16 @@ for fresh live inspection, and reports unrepresented states and parsing
 limits. A listed control is not proof it was exercised. Route coverage and
 control leads remain separate from accepted claims.
 
+A performed Interceptor receipt now records the live target ref. The frontier
+matches that ref to the verified before capture for both same-route and
+route-changing actions, then exposes attempted receipt counts and evidence IDs
+per control and unattributed action counts per route. Older CSS receipts without
+a target ref, refs absent from the before capture, or invalid receipts do not
+close a control lead. The paged control view and human report show these as
+attempt evidence only; the report samples the first twelve leads per route.
+An attempted action says nothing about the effect, safety, persistence, or
+business outcome.
+
 When the observed state list exceeds the inventory preview, the root calls
 `inspect_state_page(domain, pageToken)` starting with `start` and follows
 25-key frozen pages. Late focus keys are rechecked against scoped observations
