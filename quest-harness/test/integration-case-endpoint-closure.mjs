@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { recordMapPresence } from '../mapper-db.mjs';
 import { recordMapUiTransition } from '../mapper-transition.mjs';
 import { recordMapCaseProgress } from '../mapper-case.mjs';
-import { enrichCaseEndpoints, readEndpointClosureQueue } from '../case-endpoint-closure.mjs';
+import { enrichCaseEndpoints, endpointBlockerCode, readEndpointClosureQueue } from '../case-endpoint-closure.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -114,8 +114,15 @@ try {
     observations[0].observation + ',' + transition.interaction + '];');
   const queue = await readEndpointClosureQueue(config);
   assert.deepEqual(queue.eligible, ['fixture.old']);
+  const inspected = await enrichCaseEndpoints(config, 'fixture.old', { inspectOnly: true });
+  assert.equal(inspected.status, 'verified');
+  assert.equal(inspected.added, 1);
+  assert.equal((await query('SELECT id FROM quest_case_endpoint_enrichment;'))[0].length, 0);
   await writeFile(receiptPath, Buffer.from('tampered fixture receipt'));
-  await assert.rejects(enrichCaseEndpoints(config, 'fixture.old'), /SHA-256/);
+  await assert.rejects(enrichCaseEndpoints(config, 'fixture.old'), (error) => {
+    assert.equal(endpointBlockerCode(error), 'artifact_digest_mismatch');
+    return true;
+  });
   const [beforeRows, beforeAudit] = await query(
     'SELECT status, evidence_refs FROM coverage_case:fixture_old;' +
     'SELECT id FROM quest_case_endpoint_enrichment;');
