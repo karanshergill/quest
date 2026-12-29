@@ -670,7 +670,9 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
     selectByIds(config, 'offers', 'id, in, out', 'in', stateIds, 'offers', MAX.graph),
     selectByIds(config, 'leads_to', 'id, in, out, cause', 'in', stateIds, 'leadsTo', MAX.graph),
   ]);
-  const artifactIds = sortedIds(captures.map((item) => item.out));
+  const artifactIds = sortedIds([...captures.map((item) => item.out),
+    ...cases.flatMap((item) => item.evidence_refs ?? [])
+      .filter((value) => idText(value).startsWith('artifact:'))]);
   const claimIds = sortedIds(supports.map((item) => item.in));
   const [artifacts, claims, covers, reviewDecisions] = await Promise.all([
     selectByIds(config, 'artifact', 'id, application, reference, sha256, availability', 'id', artifactIds, 'artifacts', MAX.artifacts),
