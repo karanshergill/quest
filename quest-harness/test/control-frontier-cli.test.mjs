@@ -66,4 +66,16 @@ test('keyset pages traverse old scoped captures and report the precise deferred 
   assert.equal(bounded.sourceTruncated, true);
   assert.deepEqual(bounded.omittedAtLeast, { observations: 1, interactions: 0 });
   assert.equal(bounded.sourceCursor.observations, 'ui_observation:obs_0199');
+  const resumed = await readPagedScopedEvidence(config, context, {
+    snapshotCutoff: cutoff, pageSize: 100, scanLimit: 200,
+    sourceAfter: bounded.sourceCursor,
+  });
+  assert.equal(resumed.observations.length, 60);
+  assert.equal(resumed.observations[0].id, 'ui_observation:obs_0200');
+  assert.equal(resumed.interactions.length, 0);
+  assert.equal(resumed.sourceTruncated, false);
+  assert.equal(resumed.sourceCursor.observations, null);
+  await assert.rejects(readPagedScopedEvidence(config, context, {
+    sourceAfter: bounded.sourceCursor,
+  }), /frozen cutoff/);
 });
