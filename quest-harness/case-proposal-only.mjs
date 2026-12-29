@@ -122,6 +122,8 @@ export async function readCaseProposalQueue(config, domain, plan, {
       continue;
     }
     if (!inputs.proposalFeasible) {
+      if (inputs.claimInspectionIssues?.some((issue) =>
+          issue.reason === 'inspection_unavailable')) inspectionFailures++;
       for (const entry of new Set(inputs.blockers?.length ? inputs.blockers : ['unknown_blocker'])) {
         blocked(safeReason(entry));
       }
