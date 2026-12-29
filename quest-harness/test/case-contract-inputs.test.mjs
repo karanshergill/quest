@@ -56,6 +56,10 @@ test('suggested quote fails closed on private or unverified looking content', ()
     'Email address visible state'), null);
   assert.equal(suggestVerifiedVisibleQuote('- button "12345678901234567890"',
     'Synthetic state'), null);
+  assert.equal(suggestVerifiedVisibleQuote('- heading "Candidate Jane Smith profile"',
+    'Candidate Jane Smith profile'), null);
+  assert.equal(suggestVerifiedVisibleQuote('- heading "Applications overview"',
+    'APPLICATIONS OVERVIEW'), 'Applications overview');
 });
 
 test('case inputs can propose a narrow generic quote without a matching state name', async () => {
