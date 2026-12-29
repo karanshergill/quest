@@ -72,10 +72,10 @@ test('human report traces scoped cases and leads without private labels or raw c
   assert.match(report, /home\.amendments-empty/);
   assert.match(report, /\/profile\?tab=resume/);
   assert.match(report, /unknown_effect/);
-  assert.match(report, /Actions attributed to a visible control \\| 1/);
-  assert.match(report, /Actions without a provable control match \\| 1/);
-  assert.match(report, /interaction_occurrence:legacy \\| \\/home/);
-  assert.match(report, /Action receipts \\| Receipt IDs/);
+  assert.ok(report.includes('Actions attributed to a visible control | 1'));
+  assert.ok(report.includes('Actions without a provable control match | 1'));
+  assert.ok(report.includes('interaction_occurrence:legacy | /home'));
+  assert.ok(report.includes('Action receipts | Receipt IDs'));
   assert.match(report, /Frontier truncated: yes/);
   assert.match(report, /Observations omitted at least \\| 18/);
   assert.match(report, /Observed states absent from verified control leads \\| 1/);
