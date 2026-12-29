@@ -61,7 +61,7 @@ and unlinked evidence. Check checkMap.problems for bounded rule and record IDs. 
 problem with focusKeys derived from scoped observations, choose an observed key and
 delegate a fresh mapper revisit to collect direct support; ask the mapper to inspect
 the exact existing definition and the missing value before proposing a new narrow
-claim. A problem without a verified focus key is a blocker to explain, not a route
+claim. A problem without an observed focus key is a blocker to explain, not a route
 to invent. Do not repair a database value by inference or accept a claim yourself.
 Reinspect the integrity result after a changed slice and avoid repeating a no-progress
 repair. Diagnostic prose and semantic labels are intentionally absent from this read.
