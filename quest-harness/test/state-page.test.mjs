@@ -24,6 +24,8 @@ const opts = { now: () => cutoff, readEvidence: async () => source(),
 
 test('frozen state pages expose every scoped key beyond the first fifty', async () => {
   const first = await readRecordedStatePage(base, 'fixture.example', 'start', opts);
+  const replay = await readRecordedStatePage(base, 'fixture.example', first.pageToken, opts);
+  assert.deepEqual(replay.states, first.states);
   const second = await readRecordedStatePage(base, 'fixture.example', first.nextCursor, opts);
   const third = await readRecordedStatePage(base, 'fixture.example', second.nextCursor, opts);
   assert.equal(first.status, 'recorded_states');
