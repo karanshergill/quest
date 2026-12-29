@@ -4,7 +4,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { obj, str } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool, MemoryStorage } from '@earendil-works/pi-durable';
-import { runReviewGoal } from '../review-only.mjs';
+import { proposedCaseClaimPriorities, runReviewGoal, selectReviewCandidates } from '../review-only.mjs';
 
 test('domain-only review launches no browser or mapper and delegates existing evidence', async () => {
   const faux = fauxProvider();
@@ -66,6 +66,7 @@ test('domain-only review launches no browser or mapper and delegates existing ev
     readInventory: async () => ({ cases: [], total: 0,
       claimStanding: { candidate: 2, candidateClaimIds: candidates } }),
     readDecisions: async () => { observed.queueReads++; return new Set(); },
+    readPriorities: async () => [claimId],
     reviewerExtensionsForJob: (job) => {
       observed.jobIds.push(job.jobId);
       return [fixtureReview];
@@ -81,4 +82,56 @@ test('domain-only review launches no browser or mapper and delegates existing ev
   assert.match(result.answer, /no browser opened/i);
   assert.equal(result.inventories[0].inventory.reviewQueue.eligible, 0);
   assert.equal(result.inventories[0].inventory.reviewQueue.delegatedThisGoal, 2);
+});
+
+
+test('proposed-case priorities constrain review choice, then fall back to other candidates', () => {
+  const p = 'claim:map_transition_' + 'a'.repeat(24);
+  const general = 'claim:map_presence_' + 'b'.repeat(24);
+  const declined = 'claim:map_presence_' + 'c'.repeat(24);
+  const candidates = [general, declined, p];
+  const first = selectReviewCandidates(candidates, new Set([declined]), new Set(), [p]);
+  assert.deepEqual(first.eligible, [p]);
+  assert.deepEqual(first.priorityEligible, [p]);
+  assert.equal(first.allEligibleCount, 2);
+  const second = selectReviewCandidates(candidates, new Set([declined]), new Set([p]), [p]);
+  assert.deepEqual(second.eligible, [general]);
+  assert.deepEqual(second.priorityEligible, []);
+  assert.equal(second.allEligibleCount, 1);
+});
+
+test('priority reader requires exact scoped unreconciled cases and never promotes unrelated claims', async () => {
+  const claim = 'claim:map_transition_' + 'a'.repeat(24);
+  const other = 'claim:map_presence_' + 'b'.repeat(24);
+  const app = 'application:fixture', scope = 'mapping_scope:fixture';
+  const context = 'observation_context:fixture';
+  const caseId = 'coverage_case:map_fixture';
+  const contractId = 'quest_case_contract:proposal_fixture';
+  const contract = { id: contractId, application: app, scope, context,
+    coverage_case: caseId, claim_refs: [claim, other] };
+  const linked = { id: caseId, application: app, scope, observed_context: context,
+    status: 'observed_unmapped', contract_ref: null };
+  let query = '';
+  const config = { url: 'http://127.0.0.1:8000', namespace: 'quest',
+    database: 'fixture', username: 'root', password: 'fixture',
+    fetchImpl: async (_url, options) => {
+      query = options.body;
+      return { ok: true, json: async () => [
+        { status: 'OK', result: [contract] },
+        { status: 'OK', result: [linked] },
+        { status: 'OK', result: [] },
+      ] };
+    },
+  };
+  assert.deepEqual(await proposedCaseClaimPriorities(config,
+    'fixture', 'fixture', 'fixture'), [other, claim].sort());
+  assert.match(query, /quest_case_contract WHERE application = application:fixture AND scope = mapping_scope:fixture AND context = observation_context:fixture/);
+  assert.match(query, /coverage_case WHERE application = application:fixture AND scope = mapping_scope:fixture/);
+  linked.status = 'superseded';
+  assert.deepEqual(await proposedCaseClaimPriorities(config,
+    'fixture', 'fixture', 'fixture'), []);
+  linked.status = 'observed_unmapped';
+  contract.application = 'application:other';
+  await assert.rejects(() => proposedCaseClaimPriorities(config,
+    'fixture', 'fixture', 'fixture'), /scope or shape mismatch/);
 });
