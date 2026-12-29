@@ -318,13 +318,11 @@ export function createGoalCoordinatorExtension({
         if (!key.startsWith('/') || key.startsWith('//') || key.length > 200) {
           throw new Error('Invalid scoped focus state key');
         }
-        if (stateReader) {
+        if (!states.has(key) && stateReader) {
           const observed = await stateReader(args.domain, key);
-          if (!observed) throw new Error('Focus is absent from current scoped observations');
-          states.set(key, observed);
-        } else if (!states.has(key)) {
-          throw new Error('Focus is absent from this domain evidence frontier');
+          if (observed) states.set(key, observed);
         }
+        if (!states.has(key)) throw new Error('Focus is absent from current scoped observations');
       }
       const focusStates = args.focusKeys.map((key) => {
         const state = states.get(key);
@@ -398,8 +396,8 @@ export function createGoalControlCoordinatorExtension({
       throw new Error('Control route key is invalid');
     }
     const inventory = await inventoryReader(args.domain);
-    const state = stateReader ? await stateReader(args.domain, args.routeKey) :
-      (inventory.frontier?.states ?? []).find((item) => item.key === args.routeKey);
+    const state = (inventory.frontier?.states ?? []).find((item) => item.key === args.routeKey) ??
+      (stateReader ? await stateReader(args.domain, args.routeKey) : null);
     if (!state) throw new Error('Control route is absent from current scoped observations');
     const page = await readPage(args.domain, args.routeKey, args.pageToken);
     return { inventory, state, page };
