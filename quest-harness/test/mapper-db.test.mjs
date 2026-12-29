@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { readMapContext, recordMapPresence } from "../mapper-db.mjs";
+import { buildPresenceSql, readMapContext, recordMapPresence } from "../mapper-db.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -142,6 +142,26 @@ test("a replay reuses the same records and does not overwrite an existing state"
   tampered = true;
   await assert.rejects(recordMapPresence(config, args), /different evidence SHA-256/);
   assert.equal(batches.length, 2, "a changed stored digest must be rejected before a write");
+});
+
+test("recapture claims the fixed state note only when its stored value matches", async () => {
+  const { config, args } = await fixture();
+  const refs = {
+    application: "application:app", context: "observation_context:fixture",
+    session: "exploration_session:map_job", screenshot: "artifact:map_image",
+    snapshot: "artifact:map_tree", state: "ui_state:map_state",
+    screen: "screen:explore", observation: "ui_observation:map_observation",
+    instance: "instance_of:map_classification", claim: "claim:map_presence_observation",
+    short: "observation", dbSourceId: "job-1/view-1",
+  };
+  const writer = { ...config, source: "app_explorer", author: "quest-mapper/job-1" };
+  const matching = buildPresenceSql(writer, args, refs, true, true);
+  assert.match(matching, /LET \$sameNote = SELECT id FROM ui_state:map_state WHERE recognition_note = /);
+  assert.match(matching, /IF \$sameNote\.len\(\) != 1 \{ THROW /);
+  assert.match(matching, /values: \["existence", "recognition_note"\]/);
+  const changed = buildPresenceSql(writer, args, refs, true, false);
+  assert.doesNotMatch(changed, /recognition_note/);
+  assert.match(changed, /values: \["existence"\]/);
 });
 
 test("read context is bounded and redacts personal labels", async () => {
