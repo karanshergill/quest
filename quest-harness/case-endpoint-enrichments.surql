@@ -12,6 +12,8 @@ DEFINE FIELD OVERWRITE added_evidence_refs ON quest_case_endpoint_enrichment TYP
 DEFINE FIELD OVERWRITE new_evidence_refs ON quest_case_endpoint_enrichment TYPE array<record<ui_observation | interaction_occurrence>> REFERENCE ON DELETE REJECT READONLY;
 DEFINE FIELD OVERWRITE interaction_refs ON quest_case_endpoint_enrichment TYPE array<record<interaction_occurrence>> REFERENCE ON DELETE REJECT READONLY;
 DEFINE FIELD OVERWRITE supporting_claim_refs ON quest_case_endpoint_enrichment TYPE array<record<claim>> REFERENCE ON DELETE REJECT READONLY;
+DEFINE FIELD OVERWRITE digest_added_artifact_refs ON quest_case_endpoint_enrichment TYPE option<array<record<artifact>>> REFERENCE ON DELETE REJECT READONLY
+  COMMENT "Legacy receipt artifacts whose missing DB digest was filled from verified captured_in content and performed receipt bytes in this transaction.";
 DEFINE FIELD OVERWRITE old_evidence_sha256 ON quest_case_endpoint_enrichment TYPE string READONLY ASSERT $value = /^[a-f0-9]{64}$/;
 DEFINE FIELD OVERWRITE new_evidence_sha256 ON quest_case_endpoint_enrichment TYPE string READONLY ASSERT $value = /^[a-f0-9]{64}$/;
 DEFINE FIELD OVERWRITE verified_artifact_sha256 ON quest_case_endpoint_enrichment TYPE string READONLY ASSERT $value = /^[a-f0-9]{64}$/;
