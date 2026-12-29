@@ -1,0 +1,66 @@
+# Portable private review bundle
+
+The handoff JSON is an index; it needs the original private evidence directory
+to inspect screenshots, accessibility snapshots, receipts, and capture
+manifests. `handoff-bundle.mjs` freezes that index with its exact scoped files
+into one local gzip bundle. It makes no browser, proxy, SurrealDB, or network
+request. Keep the output private: it contains raw captures and can contain
+personal data even though the report and role outlines omit page text.
+
+On the remote operator machine, export a current index, then create and verify
+the bundle. The paths below are examples; use the private paths from that
+machine and keep the output outside a public web directory.
+
+```sh
+node export-handoff.mjs --domain work.mercor.com --out /home/me/.local/share/quest-harness/handoff.json
+node handoff-bundle.mjs create --domain work.mercor.com \
+  --handoff /home/me/.local/share/quest-harness/handoff.json \
+  --evidence-root /home/me/.local/share/quest-harness/evidence \
+  --out /home/me/.local/share/quest-harness/review.bundle.gz
+node handoff-bundle.mjs verify --bundle /home/me/.local/share/quest-harness/review.bundle.gz
+```
+
+To read the safe report without the original directory:
+
+```sh
+node handoff-bundle.mjs report --bundle /private/review.bundle.gz
+```
+
+To inspect one exact raw capture, extract it to a private path. Extraction
+requires a handoff artifact ID and creates a `0600` file without overwriting
+an existing path:
+
+```sh
+node handoff-bundle.mjs extract --bundle /private/review.bundle.gz \
+  --artifact artifact:ID --out /private/capture
+```
+
+The bundle includes the full frozen handoff index (cases, scoped graph,
+observations and interactions, claims and review decisions, gap and integrity
+audits, account and role boundary), the regenerated redacted map report,
+all indexed UI artifacts with matching SHA-256, optional matching capture
+sidecars, and Caido metadata samples present in the index. Its manifest has
+per-file digests, exact scope IDs, denominators, and role counts derived from
+snapshots without labels or values. If a sidecar is unavailable, the manifest
+names the observation. A capture pair with a present but inconsistent sidecar
+fails creation. Network samples remain metadata leads, not proof of UI or
+server outcomes.
+
+The creator refuses an unverified artifact, broken evidence reference,
+conflicting capture digest, unsafe path, foreign domain, changed file, or size
+limit. It creates the bundle as `0600` and refuses overwrite. The offline
+verifier checks every embedded file and the regenerated report. SHA-256 gives
+internal consistency with this frozen export; it is not an external signature
+or a completeness claim. A reviewer should follow claim IDs to evidence IDs,
+then to capture edges and raw artifact IDs, and preserve candidate, disputed,
+withdrawn, and unvisited distinctions. A case marked `observed_unmapped` remains
+open even when its capture exists.
+
+Run the blind-review fixture on the remote machine:
+
+```sh
+node --test test/handoff-bundle.test.mjs
+```
+
+The test deletes its original evidence directory before verifying and reading
+the bundle. It also checks private mode, redacted report, and tamper rejection.

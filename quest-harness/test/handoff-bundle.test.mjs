@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { createHandoffBundle, verifyHandoffBundle } from '../handoff-bundle.mjs';
+
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const at = '2026-01-01T00:00:00.000Z';
+
+function handoff(root, image, snapshot) {
+  const body = {
+    format: 'quest.black-box.handoff.v1', domain: 'fixture.example',
+    origin: 'https://fixture.example', application: 'application:fixture',
+    environment: 'environment:fixture', context: 'observation_context:fixture',
+    scope: 'mapping_scope:fixture',
+    boundary: { identity: 'unknown unless independently verified',
+      otherRoles: 'not observed', completeness: 'not asserted' },
+    inventory: { total: 1, counts: { observed_unmapped: 1 },
+      checkMap: { number: 0, rulesChecked: 51 },
+      gaps: { number: 2, sample: [{ kind: 'unmapped', id: 'coverage_case:entry' }] },
+      claimStanding: { candidate: 1 },
+      cases: [{ id: 'coverage_case:entry', sourceId: 'home.unknown', area: 'home',
+        label: 'Private person secret@example.com', status: 'observed_unmapped',
+        evidenceRefs: ['ui_observation:first'], mapRecords: [] }], frontier: {} },
+    definitions: { features: [{ id: 'feature:home', name: 'Home' }],
+      screens: [], states: [], actions: [] },
+    graph: { instanceOf: [], hasScreen: [], offers: [], leadsTo: [] },
+    observations: [{ id: 'ui_observation:first', sourceId: 'job/first',
+      routeKey: '/home', observedAt: at, linkedToCase: true }], interactions: [],
+    captures: [{ id: 'captured_in:image', in: 'ui_observation:first',
+      out: 'artifact:image', position: 'screenshot', content: { sha256: sha(image) } },
+    { id: 'captured_in:tree', in: 'ui_observation:first', out: 'artifact:tree',
+      position: 'accessibility snapshot', content: { sha256: sha(snapshot) } }],
+    artifacts: [{ id: 'artifact:image', relativePath: 'job/first.png',
+      expectedSha256: sha(image), actualSha256: sha(image), status: 'verified' },
+    { id: 'artifact:tree', relativePath: 'job/first.snapshot.txt',
+      expectedSha256: sha(snapshot), actualSha256: sha(snapshot), status: 'verified' }],
+    claims: [{ id: 'claim:presence', standing: 'candidate',
+      evidenceRefs: ['ui_observation:first'] }], reviewDecisions: [],
+    audit: { artifactStatus: { verified: 2 }, evidenceReferencesComplete: true,
+      linkedObservations: 1, unlinkedObservations: 0,
+      linkedInteractions: 0, unlinkedInteractions: 0,
+      independentReview: 'no recorded claim review',
+      claimReview: { activeByReviewer: 0, candidatesRemaining: 1 },
+      networkEvidence: { status: 'no_scoped_metadata', sample: [] } },
+  };
+  return { ...body, fingerprintSha256: sha(Buffer.from(JSON.stringify(body))) };
+}
+
+async function fixture() {
+  const temp = await mkdtemp(path.join(tmpdir(), 'quest-bundle-'));
+  const root = path.join(temp, 'evidence');
+  const job = path.join(root, 'job');
+  await mkdir(job, { recursive: true, mode: 0o700 });
+  const image = Buffer.from('synthetic screenshot bytes');
+  const snapshot = Buffer.from('button "Private person secret@example.com"\nlink "Next"\n');
+  const imagePath = path.join(job, 'first.png');
+  const snapshotPath = path.join(job, 'first.snapshot.txt');
+  await writeFile(imagePath, image, { mode: 0o600 });
+  await writeFile(snapshotPath, snapshot, { mode: 0o600 });
+  await writeFile(path.join(job, 'first.json'), JSON.stringify({
+    sourceId: 'first', url: 'https://fixture.example/home', capturedAt: at,
+    screenshotPath: imagePath, screenshotSha256: sha(image),
+    snapshotPath, snapshotSha256: sha(snapshot), browserBackend: 'interceptor',
+  }), { mode: 0o600 });
+  return { temp, root, image, snapshot, handoff: handoff(root, image, snapshot),
+    destination: path.join(temp, 'private.bundle.gz') };
+}
+
+test('blind reviewer verifies exact captures, graph, boundaries, and uncertainty without the browser or source directory', async () => {
+  const fx = await fixture();
+  try {
+    const made = await createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
+      destination: fx.destination, domain: 'fixture.example' });
+    assert.equal(made.manifest.artifactCount, 2);
+    assert.equal(made.manifest.sidecarCount, 1);
+    assert.equal((await stat(fx.destination)).mode & 0o777, 0o600);
+    await rm(fx.root, { recursive: true });
+    const review = await verifyHandoffBundle(fx.destination);
+    assert.equal(review.manifest.completeness, 'not asserted');
+    assert.equal(review.handoff.inventory.cases[0].status, 'observed_unmapped');
+    assert.equal(review.handoff.claims[0].standing, 'candidate');
+    assert.equal(review.handoff.definitions.features[0].id, 'feature:home');
+    assert.equal(review.handoff.boundary.otherRoles, 'not observed');
+    assert.deepEqual(Buffer.from(review.assets.get('artifact:tree').bytes, 'base64'), fx.snapshot);
+    assert.deepEqual(review.manifest.roleOutlines[0].roles, { button: 1, link: 1 });
+    assert.doesNotMatch(review.report, /Private person|secret@example\.com/);
+    assert.match(review.report, /Coverage is not asserted/);
+    const original = JSON.parse(gunzipSync(await readFile(fx.destination)).toString('utf8'));
+    original.assets.find((item) => item.id === 'artifact:tree').bytes = Buffer.from('tampered').toString('base64');
+    const modified = path.join(fx.temp, 'modified.bundle.gz');
+    await writeFile(modified, gzipSync(Buffer.from(JSON.stringify(original))));
+    await assert.rejects(verifyHandoffBundle(modified), /SHA-256 verification/);
+  } finally { await rm(fx.temp, { recursive: true, force: true }); }
+});
+
+test('rejects foreign domain, changed bytes, unsafe path, and absent sidecar evidence boundaries', async () => {
+  const fx = await fixture();
+  try {
+    await assert.rejects(createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
+      destination: fx.destination, domain: 'other.example' }), /domain differs/);
+    await writeFile(path.join(fx.root, 'job', 'first.png'), 'changed');
+    await assert.rejects(createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
+      destination: fx.destination }), /SHA-256 changed/);
+    const unsafe = structuredClone(fx.handoff);
+    unsafe.artifacts[0].relativePath = '../elsewhere';
+    const { fingerprintSha256, ...body } = unsafe;
+    unsafe.fingerprintSha256 = sha(Buffer.from(JSON.stringify(body)));
+    await assert.rejects(createHandoffBundle({ handoff: unsafe, evidenceRoot: fx.root,
+      destination: fx.destination }), /Unsafe/);
+    await writeFile(path.join(fx.root, 'job', 'first.png'), fx.image);
+    const sidecar = path.join(fx.root, 'job', 'first.json');
+    const altered = JSON.parse(await readFile(sidecar, 'utf8'));
+    altered.snapshotSha256 = '0'.repeat(64);
+    await writeFile(sidecar, JSON.stringify(altered));
+    await assert.rejects(createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
+      destination: fx.destination }), /sidecar disagrees/);
+    await rm(sidecar);
+    const made = await createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
+      destination: fx.destination });
+    assert.deepEqual(made.manifest.sidecarsUnavailable, ['ui_observation:first']);
+    assert.equal((await verifyHandoffBundle(fx.destination)).manifest.sidecarCount, 0);
+  } finally { await rm(fx.temp, { recursive: true, force: true }); }
+});

@@ -1,0 +1,396 @@
+import { createHash } from 'node:crypto';
+import { readFile, realpath, lstat, mkdir, open } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { renderMapReport, verifyHandoff } from './map-report.mjs';
+
+const FORMAT = 'quest.black-box.review-bundle.v1';
+const SHA = /^[a-f0-9]{64}$/;
+const RECORD = /^[a-z_][a-z0-9_]*:[A-Za-z0-9_]+$/;
+const MAX_HANDOFF = 20 * 1024 * 1024;
+const MAX_ASSET = 16 * 1024 * 1024;
+const MAX_ASSETS = 6500;
+const MAX_TOTAL_ASSETS = 256 * 1024 * 1024;
+const MAX_JSON = 380 * 1024 * 1024;
+const MAX_BUNDLE = 300 * 1024 * 1024;
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const fail = (message) => { throw new Error(message); };
+
+function relativeName(value) {
+  if (typeof value !== 'string' || !value || path.posix.isAbsolute(value) ||
+      value.includes('\\') || value.split('/').some((part) =>
+        !/^[A-Za-z0-9._-]{1,160}$/.test(part) || part === '.' || part === '..' || part.includes('@'))) {
+    fail('Unsafe or missing evidence relative path');
+  }
+  return value;
+}
+
+function unique(items, key, name) {
+  const seen = new Set();
+  for (const item of items) {
+    const value = key(item);
+    if (seen.has(value)) fail(`Duplicate ${name}`);
+    seen.add(value);
+  }
+}
+
+function evidenceIndex(handoff) {
+  verifyHandoff(handoff);
+  if (handoff.audit?.evidenceReferencesComplete !== true) {
+    fail('Evidence references are incomplete; repair the handoff before bundling');
+  }
+  const artifacts = handoff.artifacts;
+  if (!Array.isArray(artifacts) || artifacts.length > MAX_ASSETS) fail('Invalid artifact index');
+  unique(artifacts, (item) => item.id, 'artifact ID');
+  unique(artifacts, (item) => item.relativePath, 'artifact path');
+  for (const item of artifacts) {
+    if (!RECORD.test(item.id ?? '') || item.status !== 'verified' ||
+        !SHA.test(item.expectedSha256 ?? '') || item.expectedSha256 !== item.actualSha256) {
+      fail('Handoff includes an unverified artifact');
+    }
+    relativeName(item.relativePath);
+  }
+  const byId = new Map(artifacts.map((item) => [item.id, item]));
+  for (const edge of handoff.captures ?? []) {
+    if (!byId.has(edge.out) || !SHA.test(edge.content?.sha256 ?? '') ||
+        edge.content.sha256 !== byId.get(edge.out).expectedSha256) {
+      fail('Capture edge lacks a matching verified artifact digest');
+    }
+  }
+  if ((handoff.audit?.artifactStatus?.verified ?? 0) !== artifacts.length) {
+    fail('Artifact audit count disagrees with the index');
+  }
+  return byId;
+}
+
+async function scopedBytes(root, relative) {
+  relativeName(relative);
+  const filename = path.join(root, ...relative.split('/'));
+  const info = await lstat(filename);
+  if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_ASSET) {
+    fail('Evidence is not a bounded regular file');
+  }
+  const actual = await realpath(filename);
+  if (!actual.startsWith(root + path.sep)) fail('Evidence escapes its private root');
+  const bytes = await readFile(actual);
+  if (bytes.length !== info.size || bytes.length > MAX_ASSET) fail('Evidence changed while bundling');
+  return { bytes, actual };
+}
+
+function asset(id, kind, relativePath, bytes, expectedSha256 = null) {
+  const sha256 = digest(bytes);
+  if (expectedSha256 && sha256 !== expectedSha256) fail(`Evidence SHA-256 changed: ${id}`);
+  return { id, kind, relativePath, sha256, byteLength: bytes.length,
+    encoding: 'base64', bytes: bytes.toString('base64') };
+}
+
+function roleOutline(bytes) {
+  let value = bytes.toString('utf8');
+  try {
+    const parsed = JSON.parse(value);
+    value = typeof parsed.tree === 'string' ? parsed.tree : value;
+  } catch { /* Plain accessibility snapshots are valid. */ }
+  const counts = {};
+  const roles = new Set(['link', 'button', 'heading', 'tab', 'menuitem', 'checkbox',
+    'radio', 'switch', 'combobox', 'textbox', 'searchbox', 'list', 'listitem',
+    'dialog', 'navigation', 'main', 'form', 'table', 'row', 'cell']);
+  for (const line of value.split('\n').slice(0, 20000)) {
+    const match = line.match(/^\s*(?:-\s*)?(?:\[e\d+\]\s*)?([a-z]+)\b/);
+    if (match && roles.has(match[1])) counts[match[1]] = (counts[match[1]] ?? 0) + 1;
+  }
+  return counts; // Deliberately omits labels, page text, names, and values.
+}
+
+function guide(handoff, manifest) {
+  return [
+    `# Private offline review bundle: ${handoff.domain}`,
+    '',
+    `Handoff fingerprint: ${handoff.fingerprintSha256}`,
+    `Scope: ${handoff.scope}; context: ${handoff.context}`,
+    `Verified artifact files: ${manifest.artifactCount}`,
+    `Verified capture sidecars: ${manifest.sidecarCount}`,
+    `Capture sidecars unavailable: ${manifest.sidecarsUnavailable.length}`,
+    '',
+    'The index, human report, graph relations, case statuses, claim standing, review decisions, open gaps, and exact capture files are inside this bundle.',
+    'Use `node handoff-bundle.mjs verify --bundle /private/review.bundle.gz` on a machine with this repository. It needs no browser or database.',
+    'Use `node handoff-bundle.mjs report --bundle /private/review.bundle.gz` for the redacted map.',
+    'Use `node handoff-bundle.mjs extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture` to inspect one raw file.',
+    '',
+    'The archive contains private screenshots, snapshots, and receipts. Keep it local with restricted file access. The role outline contains role counts only; it does not remove sensitive text from raw captures.',
+    'SHA-256 verifies internal consistency and correspondence to the recorded handoff; it does not authenticate the server or prove the application is complete.',
+    'A claim supported by a capture still requires human review of the exact evidence and its limits. Identity, other roles, server effects, and unvisited states remain as stated in the handoff.',
+    '',
+  ].join('\n');
+}
+
+/** Build a self-contained private archive from a frozen export, with no network or DB access. */
+export async function createHandoffBundle({ handoff, evidenceRoot, destination, domain }) {
+  const index = evidenceIndex(handoff);
+  if (domain && domain !== handoff.domain) fail('Requested domain differs from frozen handoff');
+  if (!path.isAbsolute(evidenceRoot ?? '')) fail('Private absolute evidenceRoot is required');
+  const root = await realpath(evidenceRoot);
+  const assets = [];
+  const byPath = new Map();
+  let total = 0;
+  const add = (entry) => {
+    if (assets.length >= MAX_ASSETS || total + entry.byteLength > MAX_TOTAL_ASSETS) {
+      fail('Review bundle exceeds its bounded asset limit');
+    }
+    if (byPath.has(entry.relativePath)) fail('Duplicate bundled evidence path');
+    byPath.set(entry.relativePath, entry);
+    assets.push(entry);
+    total += entry.byteLength;
+  };
+  for (const item of [...index.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+    const { bytes } = await scopedBytes(root, item.relativePath);
+    add(asset(item.id, 'artifact', item.relativePath, bytes, item.expectedSha256));
+  }
+  const byId = new Map(assets.map((item) => [item.id, item]));
+  const captureByEvidence = new Map();
+  for (const edge of handoff.captures ?? []) {
+    if (!captureByEvidence.has(edge.in)) captureByEvidence.set(edge.in, []);
+    captureByEvidence.get(edge.in).push(edge);
+  }
+  const sidecarsUnavailable = [];
+  const roleOutlines = [];
+  let sidecarCount = 0;
+  for (const observation of handoff.observations ?? []) {
+    const links = captureByEvidence.get(observation.id) ?? [];
+    const image = links.find((edge) => edge.position === 'screenshot');
+    const tree = links.find((edge) => edge.position === 'accessibility snapshot');
+    if (!image || !tree) continue; // The handoff audit already records this limit.
+    const imageAsset = byId.get(image.out);
+    const treeAsset = byId.get(tree.out);
+    if (!imageAsset || !treeAsset || !imageAsset.relativePath.endsWith('.png') ||
+        treeAsset.relativePath !== imageAsset.relativePath.replace(/\.png$/, '.snapshot.txt')) {
+      fail('Observation capture paths do not form a matching pair');
+    }
+    roleOutlines.push({ observation: observation.id, snapshot: tree.out,
+      roles: roleOutline(Buffer.from(treeAsset.bytes, 'base64')) });
+    const relative = imageAsset.relativePath.replace(/\.png$/, '.json');
+    let sidecar;
+    try { sidecar = await scopedBytes(root, relative); }
+    catch (error) {
+      if (error.code === 'ENOENT') { sidecarsUnavailable.push(observation.id); continue; }
+      throw error;
+    }
+    let record;
+    try { record = JSON.parse(sidecar.bytes.toString('utf8')); }
+    catch { fail('Capture sidecar is not valid JSON'); }
+    const sourcePart = observation.sourceId?.split('/').at(-1);
+    const sidecarUrl = new URL(record.url);
+    if (record.sourceId !== sourcePart || sidecarUrl.origin !== handoff.origin ||
+        record.screenshotSha256 !== imageAsset.sha256 ||
+        record.snapshotSha256 !== treeAsset.sha256 ||
+        await realpath(record.screenshotPath) !== await realpath(path.join(root, imageAsset.relativePath)) ||
+        await realpath(record.snapshotPath) !== await realpath(path.join(root, treeAsset.relativePath)) ||
+        (observation.observedAt && Date.parse(record.capturedAt) !== Date.parse(observation.observedAt))) {
+      fail('Capture sidecar disagrees with the scoped observation');
+    }
+    add(asset(`sidecar:${observation.id}`, 'capture-sidecar', relative, sidecar.bytes));
+    sidecarCount++;
+  }
+  // Caido samples are transport metadata only and are kept distinct from UI evidence.
+  for (const item of handoff.audit?.networkEvidence?.sample ?? []) {
+    if (!SHA.test(item.sha256 ?? '') || !RECORD.test(item.artifactId ?? '')) {
+      fail('Invalid network metadata sample');
+    }
+    relativeName(item.relativePath);
+    if (byPath.has(item.relativePath)) {
+      if (byPath.get(item.relativePath).sha256 !== item.sha256) fail('Conflicting network digest');
+      continue;
+    }
+    const { bytes } = await scopedBytes(root, item.relativePath);
+    add(asset(`network:${item.artifactId}`, 'network-metadata', item.relativePath, bytes, item.sha256));
+  }
+  const report = renderMapReport(handoff);
+  const manifest = {
+    format: FORMAT, domain: handoff.domain, origin: handoff.origin,
+    scope: handoff.scope, context: handoff.context, handoffFingerprintSha256: handoff.fingerprintSha256,
+    reportSha256: digest(Buffer.from(report)), artifactCount: index.size,
+    sidecarCount, sidecarsUnavailable, roleOutlines,
+    evidenceBoundary: handoff.boundary,
+    privacy: 'private raw captures; role outlines and report omit raw page text',
+    completeness: 'not asserted',
+    assets: assets.map(({ id, kind, relativePath, sha256, byteLength }) =>
+      ({ id, kind, relativePath, sha256, byteLength })),
+  };
+  const reviewGuide = guide(handoff, manifest);
+  const envelope = { format: FORMAT, manifest, handoff, report, reviewGuide, assets };
+  const json = Buffer.from(JSON.stringify(envelope));
+  if (json.length > MAX_JSON) fail('Review bundle exceeds its JSON size limit');
+  const compressed = gzipSync(json, { level: 6 });
+  if (compressed.length > MAX_BUNDLE) fail('Review bundle exceeds its file size limit');
+  const target = path.resolve(destination);
+  await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  const file = await open(target, 'wx', 0o600);
+  try { await file.writeFile(compressed); await file.sync(); }
+  finally { await file.close(); }
+  return { destination: target, bytes: compressed.length, manifest };
+}
+
+/** Verifies every byte after the original evidence directory has been removed. */
+export async function verifyHandoffBundle(filename) {
+  const info = await lstat(filename);
+  if (!info.isFile() || info.size > MAX_BUNDLE) fail('Invalid or oversized bundle file');
+  const compressed = await readFile(filename);
+  const uncompressed = gunzipSync(compressed, { maxOutputLength: MAX_JSON });
+  let envelope;
+  try { envelope = JSON.parse(uncompressed.toString('utf8')); }
+  catch { fail('Bundle is not valid JSON'); }
+  if (envelope?.format !== FORMAT || envelope.manifest?.format !== FORMAT) fail('Unknown bundle format');
+  const handoff = verifyHandoff(envelope.handoff);
+  const index = evidenceIndex(handoff);
+  const manifest = envelope.manifest;
+  if (manifest.domain !== handoff.domain || manifest.origin !== handoff.origin ||
+      manifest.scope !== handoff.scope || manifest.context !== handoff.context ||
+      manifest.handoffFingerprintSha256 !== handoff.fingerprintSha256 ||
+      manifest.completeness !== 'not asserted' ||
+      JSON.stringify(manifest.evidenceBoundary) !== JSON.stringify(handoff.boundary)) {
+    fail('Bundle scope, boundary, or fingerprint mismatch');
+  }
+  const report = renderMapReport(handoff);
+  if (envelope.report !== report || manifest.reportSha256 !== digest(Buffer.from(report))) {
+    fail('Redacted report disagrees with the frozen handoff');
+  }
+  if (!Array.isArray(envelope.assets) || !Array.isArray(manifest.assets) ||
+      envelope.assets.length !== manifest.assets.length || envelope.assets.length > MAX_ASSETS) {
+    fail('Invalid bundled asset manifest');
+  }
+  unique(envelope.assets, (item) => item.id, 'bundle asset ID');
+  unique(envelope.assets, (item) => item.relativePath, 'bundle asset path');
+  let total = 0;
+  const assetsById = new Map();
+  for (let i = 0; i < envelope.assets.length; i++) {
+    const item = envelope.assets[i];
+    relativeName(item.relativePath);
+    if (item.encoding !== 'base64' || typeof item.bytes !== 'string' ||
+        item.byteLength > MAX_ASSET || !SHA.test(item.sha256 ?? '')) fail('Invalid asset encoding');
+    const bytes = Buffer.from(item.bytes, 'base64');
+    if (bytes.toString('base64') !== item.bytes || bytes.length !== item.byteLength ||
+        digest(bytes) !== item.sha256) fail('Bundled asset bytes fail SHA-256 verification');
+    total += bytes.length;
+    if (total > MAX_TOTAL_ASSETS) fail('Bundled assets exceed size limit');
+    const { bytes: ignored, encoding: ignoredEncoding, ...metadata } = item;
+    if (JSON.stringify(metadata) !== JSON.stringify(manifest.assets[i])) fail('Asset manifest mismatch');
+    assetsById.set(item.id, item);
+  }
+  if (manifest.artifactCount !== index.size) fail('Artifact denominator mismatch');
+  for (const item of index.values()) {
+    const bundled = assetsById.get(item.id);
+    if (!bundled || bundled.kind !== 'artifact' || bundled.relativePath !== item.relativePath ||
+        bundled.sha256 !== item.expectedSha256) fail('A handoff artifact is absent or changed');
+  }
+  for (const item of envelope.assets.filter((entry) => entry.kind === 'artifact')) {
+    if (!index.has(item.id)) fail('Unscoped artifact in bundle');
+  }
+  const sidecars = envelope.assets.filter((item) => item.kind === 'capture-sidecar');
+  if (manifest.sidecarCount !== sidecars.length ||
+      !Array.isArray(manifest.sidecarsUnavailable)) fail('Sidecar denominator mismatch');
+  const expectedPairs = [];
+  const recomputedOutlines = [];
+  for (const observation of handoff.observations ?? []) {
+    const links = handoff.captures.filter((edge) => edge.in === observation.id);
+    const image = index.get(links.find((edge) => edge.position === 'screenshot')?.out);
+    const tree = index.get(links.find((edge) => edge.position === 'accessibility snapshot')?.out);
+    if (!image || !tree) continue;
+    expectedPairs.push(observation.id);
+    const snapshot = assetsById.get(tree.id);
+    recomputedOutlines.push({ observation: observation.id, snapshot: tree.id,
+      roles: roleOutline(Buffer.from(snapshot.bytes, 'base64')) });
+  }
+  if (JSON.stringify(manifest.roleOutlines) !== JSON.stringify(recomputedOutlines)) {
+    fail('Role outline disagrees with verified snapshots');
+  }
+  const includedSidecars = new Set(sidecars.map((item) => item.id.slice('sidecar:'.length)));
+  unique(manifest.sidecarsUnavailable, (item) => item, 'unavailable sidecar ID');
+  if (manifest.sidecarsUnavailable.length + sidecars.length !== expectedPairs.length ||
+      expectedPairs.some((id) => includedSidecars.has(id) === manifest.sidecarsUnavailable.includes(id))) {
+    fail('Capture sidecar coverage does not match observations');
+  }
+  for (const sidecar of sidecars) {
+    const observationId = sidecar.id.slice('sidecar:'.length);
+    if (!handoff.observations?.some((item) => item.id === observationId)) fail('Foreign capture sidecar');
+    const record = JSON.parse(Buffer.from(sidecar.bytes, 'base64').toString('utf8'));
+    const links = handoff.captures.filter((edge) => edge.in === observationId);
+    const image = index.get(links.find((edge) => edge.position === 'screenshot')?.out);
+    const tree = index.get(links.find((edge) => edge.position === 'accessibility snapshot')?.out);
+    const observation = handoff.observations.find((item) => item.id === observationId);
+    if (!image || !tree || record.sourceId !== observation.sourceId?.split('/').at(-1) ||
+        (observation.observedAt && Date.parse(record.capturedAt) !== Date.parse(observation.observedAt)) ||
+        path.basename(record.screenshotPath ?? '') !== path.basename(image.relativePath) ||
+        path.basename(record.snapshotPath ?? '') !== path.basename(tree.relativePath) ||
+        record.screenshotSha256 !== image.expectedSha256 ||
+        record.snapshotSha256 !== tree.expectedSha256 ||
+        sidecar.relativePath !== image.relativePath.replace(/\.png$/, '.json') ||
+        new URL(record.url).origin !== handoff.origin) fail('Sidecar does not bind its capture pair');
+  }
+  const networkIds = new Set((handoff.audit?.networkEvidence?.sample ?? []).map((item) =>
+    `network:${item.artifactId}`));
+  for (const item of handoff.audit?.networkEvidence?.sample ?? []) {
+    const bundled = envelope.assets.find((entry) => entry.relativePath === item.relativePath);
+    if (!bundled || bundled.sha256 !== item.sha256 ||
+        (bundled.kind === 'network-metadata' && bundled.id !== `network:${item.artifactId}`)) {
+      fail('Network metadata sample is absent or changed');
+    }
+  }
+  for (const item of envelope.assets) {
+    if (item.kind === 'artifact') continue;
+    if (item.kind === 'capture-sidecar') continue;
+    if (item.kind !== 'network-metadata' || !networkIds.has(item.id)) fail('Unscoped bundled asset');
+  }
+  if (envelope.reviewGuide !== guide(handoff, manifest)) fail('Review guide mismatch');
+  return { manifest, handoff, report, assets: assetsById };
+}
+
+function argsOf(argv, expected) {
+  const args = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    if (!argv[i]?.startsWith('--') || !argv[i + 1] || args[argv[i]]) fail('Invalid CLI arguments');
+    args[argv[i]] = argv[i + 1];
+  }
+  if (Object.keys(args).sort().join(',') !== [...expected].sort().join(',')) fail('Unexpected CLI arguments');
+  return args;
+}
+
+async function main() {
+  const [command, ...argv] = process.argv.slice(2);
+  if (command === 'create') {
+    const args = argsOf(argv, ['--domain', '--handoff', '--evidence-root', '--out']);
+    const input = await readFile(args['--handoff']);
+    if (input.length > MAX_HANDOFF) fail('Handoff exceeds input limit');
+    const result = await createHandoffBundle({ handoff: JSON.parse(input.toString('utf8')),
+      evidenceRoot: args['--evidence-root'], destination: args['--out'], domain: args['--domain'] });
+    process.stdout.write(JSON.stringify({ destination: result.destination, bytes: result.bytes,
+      artifactCount: result.manifest.artifactCount, sidecarCount: result.manifest.sidecarCount,
+      fingerprintSha256: result.manifest.handoffFingerprintSha256 }) + '\n');
+  } else if (command === 'verify' || command === 'report') {
+    const args = argsOf(argv, ['--bundle']);
+    const result = await verifyHandoffBundle(args['--bundle']);
+    if (command === 'report') process.stdout.write(result.report);
+    else process.stdout.write(JSON.stringify({ domain: result.manifest.domain,
+      scope: result.manifest.scope, artifactCount: result.manifest.artifactCount,
+      sidecarCount: result.manifest.sidecarCount,
+      sidecarsUnavailable: result.manifest.sidecarsUnavailable.length,
+      handoffFingerprintSha256: result.manifest.handoffFingerprintSha256,
+      completeness: result.manifest.completeness }) + '\n');
+  } else if (command === 'extract') {
+    const args = argsOf(argv, ['--bundle', '--artifact', '--out']);
+    const result = await verifyHandoffBundle(args['--bundle']);
+    const item = result.assets.get(args['--artifact']);
+    if (!item || item.kind !== 'artifact') fail('Unknown handoff artifact ID');
+    const target = path.resolve(args['--out']);
+    await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    const file = await open(target, 'wx', 0o600);
+    try { await file.writeFile(Buffer.from(item.bytes, 'base64')); await file.sync(); }
+    finally { await file.close(); }
+    process.stdout.write(JSON.stringify({ destination: target, sha256: item.sha256 }) + '\n');
+  } else {
+    fail('Usage: node handoff-bundle.mjs create --domain exact.example --handoff /private/handoff.json --evidence-root /private/evidence --out /private/review.bundle.gz | verify --bundle /private/review.bundle.gz | report --bundle /private/review.bundle.gz | extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture');
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => { process.stderr.write(`Quest handoff bundle: ${error.message}\n`); process.exitCode = 1; });
+}
