@@ -88,11 +88,18 @@ export function artifactMetadataIssue(row) {
   if (!path.isAbsolute(row.reference ?? '')) return 'artifact_reference_not_absolute';
   return null;
 }
-async function verifiedBytes(root, row) {
-  const issue = artifactMetadataIssue(row);
+async function verifiedBytes(root, row, expectedSha) {
+  // A legacy receipt may have no artifact digest, while its immutable capture
+  // edge already contains the digest verified when the action was recorded.
+  // Never replace a present digest or derive a missing one from bytes alone.
+  const effectiveSha = row.sha256 ?? expectedSha;
+  const issue = artifactMetadataIssue({ ...row, sha256: effectiveSha });
   if (issue) throw Object.assign(new Error('Unverified artifact metadata'), {
     endpointCode: issue,
   });
+  if (expectedSha && expectedSha !== effectiveSha) {
+    throw new Error('Receipt edge and artifact digest disagree');
+  }
   const file = path.resolve(row.reference);
   const info = await lstat(file);
   if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_ASSET) {
@@ -101,10 +108,10 @@ async function verifiedBytes(root, row) {
   const actual = await realpath(file);
   if (!actual.startsWith(root + path.sep)) throw new Error('Artifact escaped private evidence root');
   const bytes = await readFile(actual);
-  if (bytes.length !== info.size || hash(bytes) !== row.sha256) {
+  if (bytes.length !== info.size || hash(bytes) !== effectiveSha) {
     throw new Error('Artifact SHA-256 mismatch');
   }
-  return { file: actual, bytes };
+  return { file: actual, bytes, sha256: effectiveSha };
 }
 async function verifiedManifest(root, observation, screenshot, snapshot) {
   const source = sourceParts(observation.source_id);
@@ -244,19 +251,24 @@ export async function verifyScopedEndpointEvidence(rawConfig, oldEvidenceIds, { 
       list(artifactIds) + ' LIMIT ' + (MAX_CAPTURE + 1) + ';');
   if (artifacts.length !== artifactIds.length) throw new Error('Captured artifact records are missing');
   const missingDigests = artifacts.filter((row) => !SHA.test(row.sha256 ?? ''));
-  if (missingDigests.length) {
-    const positions = missingDigests.flatMap((row) => captures
-      .filter((edge) => id(edge.out) === id(row.id)).map((edge) =>
-        Number(edge.position) === 1 ? 'receipt' :
-          edge.position === 'screenshot' ? 'screenshot' :
-            edge.position === 'accessibility snapshot' ? 'snapshot' : 'other'));
-    const kind = ['receipt', 'screenshot', 'snapshot', 'other']
-      .find((value) => positions.includes(value));
-    const format = missingDigests.some((row) => row.sha256 != null) ? 'invalid' : 'missing';
-    throw Object.assign(new Error('Unverified artifact metadata'), {
-      endpointCode: 'artifact_digest_' + format + '_' + kind,
-    });
+  const receiptDigestAdditions = [];
+  for (const row of missingDigests) {
+    const links = captures.filter((edge) => id(edge.out) === id(row.id));
+    const position = links.some((edge) => Number(edge.position) === 1) ? 'receipt' :
+      links.some((edge) => edge.position === 'screenshot') ? 'screenshot' :
+        links.some((edge) => edge.position === 'accessibility snapshot') ? 'snapshot' : 'other';
+    if (row.sha256 == null && links.length === 1 &&
+        ACTION.test(id(links[0].in)) && Number(links[0].position) === 1 &&
+        SHA.test(links[0].content?.sha256 ?? '')) {
+      receiptDigestAdditions.push({ id: id(row.id), sha256: links[0].content.sha256 });
+    } else {
+      throw Object.assign(new Error('Unverified artifact metadata'), {
+        endpointCode: 'artifact_digest_' +
+          (row.sha256 == null ? 'missing_' : 'invalid_') + position,
+      });
+    }
   }
+  const receiptDigestById = new Map(receiptDigestAdditions.map((row) => [row.id, row.sha256]));
   const root = await realpath(config.evidenceRoot);
   const byArtifact = new Map();
   let total = 0;
@@ -264,7 +276,7 @@ export async function verifyScopedEndpointEvidence(rawConfig, oldEvidenceIds, { 
     if (id(row.application) !== app || !artifactIds.includes(id(row.id))) {
       throw new Error('Captured artifact belongs to another application');
     }
-    const verified = await verifiedBytes(root, row);
+    const verified = await verifiedBytes(root, row, receiptDigestById.get(id(row.id)));
     total += verified.bytes.length;
     if (total > MAX_TOTAL) throw new Error('Verified artifact budget exceeded');
     byArtifact.set(id(row.id), { row, ...verified });
@@ -296,7 +308,7 @@ export async function verifyScopedEndpointEvidence(rawConfig, oldEvidenceIds, { 
     const source = sourceParts(occurrence.source_id);
     const before = byObs.get(id(occurrence.before)), after = byObs.get(id(occurrence.after));
     const jobDirectory = path.join(root, 'job-' + hash(source.jobId).slice(0, 16));
-    if (!artifact || edges[0].content?.sha256 !== artifact.row.sha256 ||
+    if (!artifact || edges[0].content?.sha256 !== artifact.sha256 ||
         edges[0].content?.interactionId !== source.sourceId ||
         path.dirname(artifact.file) !== jobDirectory ||
         path.basename(artifact.file) !== source.sourceId + '.interaction.json') {
@@ -317,7 +329,9 @@ export async function verifyScopedEndpointEvidence(rawConfig, oldEvidenceIds, { 
   const newEvidenceIds = [...oldEvidenceIds, ...addedEvidenceIds];
   return { oldEvidenceIds, addedEvidenceIds, newEvidenceIds,
     interactions, observations, captures, artifacts, claims, supports, sessions,
-    artifactFingerprint: hash(q(sorted(artifacts.map((row) => id(row.id) + '/' + row.sha256)))),
+    receiptDigestAdditions,
+    artifactFingerprint: hash(q(sorted(artifacts.map((row) =>
+      id(row.id) + '/' + byArtifact.get(id(row.id)).sha256)))),
     manifestFingerprint: hash(q(sorted(manifests))) };
 }
 
@@ -348,7 +362,8 @@ export function endpointEvidenceGuards(proof) {
         observed_at: 'd' + q(new Date(row.observed_at).toISOString()),
       } : kind === 'a' ? {
         application: id(row.application), source: q(row.source),
-        availability: q(row.availability), reference: q(row.reference), sha256: q(row.sha256),
+        availability: q(row.availability), reference: q(row.reference),
+        sha256: row.sha256 == null ? 'NONE' : q(row.sha256),
       } : kind === 'c' ? {
         application: id(row.application), source: q(row.source), author: q(row.author),
         basis: q(row.basis), standing: q(row.standing), missing: 'NONE',
@@ -377,6 +392,12 @@ export function endpointEvidenceGuards(proof) {
   return statements;
 }
 
+export function endpointReceiptDigestBackfillStatements(proof) {
+  return (proof.receiptDigestAdditions ?? []).map((row) =>
+    'UPDATE ONLY ' + row.id + ' SET sha256 = ' + q(row.sha256) +
+    ' WHERE sha256 = NONE RETURN NONE');
+}
+
 /** A finite, aggregate-safe vocabulary; never report raw error messages or paths. */
 export function endpointBlockerCode(error) {
   if (['artifact_id_invalid', 'artifact_source_mismatch', 'artifact_unavailable',
@@ -393,6 +414,7 @@ export function endpointBlockerCode(error) {
     ['Artifact is not a bounded regular file', 'artifact_file_invalid'],
     ['Artifact escaped private evidence root', 'artifact_root_escape'],
     ['Artifact SHA-256 mismatch', 'artifact_digest_mismatch'],
+    ['Receipt edge and artifact digest disagree', 'receipt_digest_conflict'],
     ['Capture artifacts are outside their mapper job directory', 'capture_job_directory_mismatch'],
     ['Capture manifest is not a bounded regular file', 'manifest_file_invalid'],
     ['Capture manifest path changed', 'manifest_path_changed'],
@@ -484,6 +506,7 @@ export async function enrichCaseEndpoints(rawConfig, sourceId, { inspectOnly = f
     'IF $proposals.len() != 0 OR $reviews.len() != 0 OR $splits.len() != 0' +
       ' { THROW "Case review or split changed" }',
     ...endpointEvidenceGuards(proof),
+    ...endpointReceiptDigestBackfillStatements(proof),
     'CREATE ONLY ' + auditId + ' SET application = ' + app + ', scope = ' + scope +
       ', context = ' + context + ', coverage_case = ' + caseId +
       ', source_id = ' + q(sourceId) +
@@ -492,6 +515,8 @@ export async function enrichCaseEndpoints(rawConfig, sourceId, { inspectOnly = f
       ', new_evidence_refs = ' + list(proof.newEvidenceIds) +
       ', interaction_refs = ' + list(actionRefs) +
       ', supporting_claim_refs = ' + list(claimRefs) +
+      ', digest_added_artifact_refs = ' +
+      list(proof.receiptDigestAdditions.map((row) => row.id)) +
       ', old_evidence_sha256 = ' + q(oldHash) +
       ', new_evidence_sha256 = ' + q(newHash) +
       ', verified_artifact_sha256 = ' + q(proof.artifactFingerprint) +
@@ -503,15 +528,23 @@ export async function enrichCaseEndpoints(rawConfig, sourceId, { inspectOnly = f
     'COMMIT',
   ];
   await sql(config, statements.join(';\n') + ';');
-  const [caseRows, auditRows] = await sql(config, [
+  const [caseRows, auditRows, digestRows] = await sql(config, [
     'SELECT id, status, evidence_refs FROM ' + caseId,
-    'SELECT id, coverage_case, old_evidence_sha256, new_evidence_sha256 FROM ' + auditId,
+    'SELECT id, coverage_case, old_evidence_sha256, new_evidence_sha256, digest_added_artifact_refs FROM ' + auditId,
+    proof.receiptDigestAdditions.length ?
+      'SELECT id, sha256 FROM artifact WHERE id IN ' +
+        list(proof.receiptDigestAdditions.map((row) => row.id)) : 'RETURN []',
   ].join(';\n') + ';');
   if (first(caseRows)?.status !== 'observed_unmapped' ||
       !same((first(caseRows)?.evidence_refs ?? []).map(id), proof.newEvidenceIds) ||
       id(first(auditRows)?.coverage_case) !== caseId ||
       first(auditRows)?.old_evidence_sha256 !== oldHash ||
-      first(auditRows)?.new_evidence_sha256 !== newHash) {
+      first(auditRows)?.new_evidence_sha256 !== newHash ||
+      !same((first(auditRows)?.digest_added_artifact_refs ?? []).map(id),
+        proof.receiptDigestAdditions.map((row) => row.id)) ||
+      digestRows.length !== proof.receiptDigestAdditions.length ||
+      digestRows.some((row) => proof.receiptDigestAdditions.find((item) =>
+        item.id === id(row.id))?.sha256 !== row.sha256)) {
     throw new Error('Endpoint closure did not retain its exact audit and case evidence');
   }
   return { status: 'enriched', added: proof.addedEvidenceIds.length,
