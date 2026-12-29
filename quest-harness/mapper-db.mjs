@@ -254,7 +254,7 @@ async function existingRecords(config, refs, args) {
     `SELECT id, application FROM ${refs.context}`,
     `SELECT id, application FROM ${refs.scope}`,
     `SELECT id, application FROM ${refs.screen}`,
-    `SELECT id, parent, slug, recognition_note FROM ui_state WHERE parent = ${refs.screen} AND slug = ${quoted(args.stateSlug)}`,
+    `SELECT id, parent, slug, recognition_note, revision FROM ui_state WHERE parent = ${refs.screen} AND slug = ${quoted(args.stateSlug)}`,
     `SELECT id, source_id, context, address_shown, observed_at FROM ${refs.observation}`,
     `SELECT id, reference, sha256 FROM ${refs.screenshot}`,
     `SELECT id, reference, sha256 FROM ${refs.snapshot}`,
@@ -299,7 +299,8 @@ async function existingRecords(config, refs, args) {
     }
   }
   return { stateId: state ? idText(state.id) : refs.newState, stateExists: Boolean(state),
-    fixedNoteMatches: Boolean(state && state.recognition_note === RECOGNITION_NOTE) };
+    fixedNoteMatches: Boolean(state && state.recognition_note === RECOGNITION_NOTE &&
+      state.revision === 1) };
 }
 
 /** The SQL is built only from validated IDs and quoted captured metadata. */
@@ -322,7 +323,7 @@ export function buildPresenceSql(config, args, refs, stateExists, fixedNoteMatch
     state,
     // Only claim the existing note if its recorded value still matches the fixed
     // mapper note at commit time. A modified note needs independent support.
-    stateExists && fixedNoteMatches ? `LET $sameNote = SELECT id FROM ${refs.state} WHERE recognition_note = ${quoted(RECOGNITION_NOTE)};` : "",
+    stateExists && fixedNoteMatches ? `LET $sameNote = SELECT id FROM ${refs.state} WHERE recognition_note = ${quoted(RECOGNITION_NOTE)} AND revision = 1;` : "",
     stateExists && fixedNoteMatches ? `IF $sameNote.len() != 1 { THROW "Existing state recognition note changed before capture" };` : "",
     `INSERT IGNORE INTO ui_observation { id: ${refs.observation}, context: ${refs.context}, source: ${quoted(config.source)}, source_id: ${quoted(refs.dbSourceId)}, session: ${refs.session}, title: ${quoted(args.title)}, address_shown: ${quoted(args.url)}, observed_at: d${quoted(args.capturedAt)} };`,
     `INSERT RELATION IGNORE INTO captured_in { id: captured_in:map_${refs.short}_screenshot, in: ${refs.observation}, out: ${refs.screenshot}, position: "screenshot" };`,
