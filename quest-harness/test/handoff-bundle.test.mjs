@@ -147,7 +147,7 @@ test('offline case index and trace preserve split lineage', () => {
       { id: 'coverage_case:parent', sourceId: 'parent', status: 'superseded',
         evidenceRefs: [], supersededBy: 'quest_case_split:split_fixture' },
       { id: 'coverage_case:child', sourceId: 'parent.part_01_abcdef12',
-        status: 'observed_unmapped', evidenceRefs: [],
+        status: 'observed_unmapped', evidenceRefs: ['artifact:direct'],
         derivedFrom: 'coverage_case:parent' },
     ] },
     caseSplits: [{ id: 'quest_case_split:split_fixture',
@@ -159,7 +159,9 @@ test('offline case index and trace preserve split lineage', () => {
     caseContractReviews: [{ id: 'quest_case_contract_review:review_fixture',
       contractId: 'quest_case_contract:contract_fixture',
       outcome: 'inconclusive', evidenceRefs: [], verificationIssue: 'missing_quote' }],
-    claims: [], observations: [], interactions: [], captures: [], artifacts: [],
+    claims: [], observations: [], interactions: [], captures: [],
+    artifacts: [{ id: 'artifact:direct', relativePath: 'capture.json',
+      expectedSha256: 'c'.repeat(64) }],
   } };
   const index = bundleRecordIndex(review);
   assert.equal(index.cases[0].supersededBy, 'quest_case_split:split_fixture');
@@ -167,6 +169,8 @@ test('offline case index and trace preserve split lineage', () => {
   const trace = traceBundleRecord(review, 'coverage_case:child');
   assert.equal(trace.lineage.split.parent, 'coverage_case:parent');
   assert.equal(trace.lineage.sourceId, 'parent.part_01_abcdef12');
+  assert.equal(trace.evidence[0].kind, 'artifact');
+  assert.equal(trace.evidence[0].captures[0].artifactId, 'artifact:direct');
   assert.equal(index.contracts[0].reviewOutcome, 'inconclusive');
   assert.equal(trace.contracts[0].reviews[0].id,
     'quest_case_contract_review:review_fixture');
