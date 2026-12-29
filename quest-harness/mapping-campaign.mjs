@@ -1,0 +1,176 @@
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runMappingGoal, validateGoal } from './coordinator.mjs';
+import { runReviewGoal } from './review-only.mjs';
+import { runCaseReviewGoal } from './case-review-only.mjs';
+import { resolveDomainScope } from './mapper-bootstrap.mjs';
+import { readScopeInventory } from './scope-inventory.mjs';
+
+function bounded(value, fallback, name, max) {
+  const number = value === undefined ? fallback : value;
+  if (!Number.isInteger(number) || number < 1 || number > max) {
+    throw new Error(name + ' must be an integer from 1 to ' + max);
+  }
+  return number;
+}
+
+/** A structural comparison. Repeated captures and duplicate candidate claims are not novelty. */
+export function structuralSignature(inventories) {
+  return JSON.stringify(inventories.map(({ domain, inventory }) => ({
+    domain,
+    bootstrapNeeded: Boolean(inventory.bootstrapNeeded),
+    cases: (inventory.cases ?? []).map((item) => [item.sourceId, item.status])
+      .sort((a, b) => a[0].localeCompare(b[0])),
+    stateCount: inventory.frontier?.stateCount ?? 0,
+    states: (inventory.frontier?.states ?? []).map((item) => item.key).sort(),
+    activeClaims: inventory.claimStanding?.active ?? 0,
+    controlRoutes: inventory.frontier?.controls?.routeCount ?? 0,
+  })).sort((a, b) => a.domain.localeCompare(b.domain)));
+}
+
+export function summarizeCampaignInventories(inventories) {
+  return inventories.map(({ domain, inventory }) => {
+    const frontier = inventory.frontier ?? {};
+    const controls = frontier.controls ?? {};
+    return {
+      domain, cases: inventory.total ?? 0, statuses: inventory.counts ?? {},
+      gaps: inventory.gaps?.number ?? null, checkMap: inventory.checkMap?.number ?? null,
+      states: frontier.stateCount ?? 0, statesShown: frontier.states?.length ?? 0,
+      observedStatesWithoutCase: (frontier.states ?? [])
+        .filter((state) => !(state.caseSourceIds ?? []).length).map((state) => state.key),
+      observations: frontier.observationsTotal ?? 0,
+      interactions: frontier.interactionsTotal ?? 0,
+      linkedObservations: frontier.linkedObservations ?? 0,
+      linkedInteractions: frontier.linkedInteractions ?? 0,
+      activeClaims: inventory.claimStanding?.active ?? 0,
+      candidateClaims: inventory.claimStanding?.candidate ?? 0,
+      controlRoutes: controls.routeCount ?? 0,
+      controlSourceTruncated: Boolean(controls.sourceTruncated),
+      controlFrontierTruncated: Boolean(controls.truncated),
+      controlVerificationFailures: controls.failures?.count ?? 0,
+      controlOutOfWindowInteractions: controls.outOfWindowInteractionCount ?? 0,
+      unrepresentedObservedStates: controls.unrepresentedObservedStates?.count ?? 0,
+      frontierTruncated: Boolean(frontier.truncated || frontier.moreStates),
+      blockers: {
+        unlinkedActions: frontier.unlinkedInteractions?.count ?? 0,
+        ambiguousActions: controls.ambiguousInteractionCount ?? 0,
+        capturesWithoutParsedControls: controls.unparsedCaptureCount ?? 0,
+      },
+    };
+  });
+}
+
+export async function readCampaignInventories(config) {
+  const domains = validateGoal(config.goal ?? { domains: config.domains }, config.browser).domains;
+  return Promise.all(domains.map(async (domain) => {
+    const origin = 'https://' + domain;
+    const plan = await resolveDomainScope({
+      ...config.surreal, allowedOrigins: [origin],
+    }, domain);
+    const inventory = await readScopeInventory({
+      ...config.surreal, applicationId: plan.applicationId,
+      contextId: plan.contextId, scopeId: plan.scopeId,
+      allowedOrigin: origin, evidenceRoot: config.browser.evidenceRoot,
+    });
+    return { domain, inventory };
+  }));
+}
+
+/**
+ * A bounded campaign: the Pi root owns each mapping round and deploys mapper
+ * children. Independent browser-free agents then review stored claims and cases.
+ * This scheduler decides only whether another root goal is worth starting.
+ */
+export async function runMappingCampaign(config, {
+  map = runMappingGoal,
+  review = runReviewGoal,
+  caseReview = runCaseReviewGoal,
+  readInventories = readCampaignInventories,
+} = {}) {
+  const goal = validateGoal(config.goal ?? { domains: config.domains }, config.browser);
+  if (!config.surreal || !config.browser?.evidenceRoot) {
+    throw new Error('Private SurrealDB and browser evidence settings are required');
+  }
+  const settings = { ...config, goal: { domains: goal.domains } };
+  const maxRounds = bounded(config.maxMappingRounds, 4, 'maxMappingRounds', 20);
+  const maxIdle = bounded(config.maxIdleMappingRounds, 2, 'maxIdleMappingRounds', 4);
+  let inventories = await readInventories(settings);
+  let signature = structuralSignature(inventories);
+  let idle = 0;
+  let status = 'budget_exhausted';
+  const rounds = [];
+  for (let number = 1; number <= maxRounds; number++) {
+    const mapped = await map(settings);
+    const round = { number, mappingStatus: mapped.status,
+      mappingRunId: mapped.runId ?? null, claimReviewStatus: 'not_run',
+      caseReviewStatus: 'not_run', structuralProgress: false };
+    if (mapped.status !== 'done') {
+      status = 'mapping_interrupted';
+      rounds.push(round);
+      break;
+    }
+    inventories = mapped.inventories ?? await readInventories(settings);
+    if (config.campaignReview !== false && inventories.some((item) =>
+      (item.inventory.claimStanding?.candidate ?? 0) > 0)) {
+      const reviewed = await review(settings);
+      round.claimReviewStatus = reviewed.status;
+      round.claimReviewsDelegated = reviewed.reviewsDelegated ?? 0;
+      if (reviewed.status !== 'done') {
+        status = 'claim_review_interrupted';
+        rounds.push(round);
+        break;
+      }
+    }
+    if (config.campaignCaseReview !== false && inventories.some((item) =>
+      (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
+      const reviewed = await caseReview(settings);
+      round.caseReviewStatus = reviewed.status;
+      round.caseReviewsDelegated = reviewed.reviewsDelegated ?? 0;
+      if (reviewed.status !== 'done') {
+        status = 'case_review_interrupted';
+        rounds.push(round);
+        break;
+      }
+    }
+    inventories = await readInventories(settings);
+    const current = structuralSignature(inventories);
+    round.structuralProgress = current !== signature;
+    idle = round.structuralProgress ? 0 : idle + 1;
+    signature = current;
+    rounds.push(round);
+    if (idle >= maxIdle) {
+      status = 'stalled';
+      break;
+    }
+  }
+  return {
+    status, domains: goal.domains, maxRounds, maxIdleRounds: maxIdle,
+    rounds, inventory: summarizeCampaignInventories(inventories),
+    coverageClaim: 'provisional; bounded discovery and review are not proof of complete application coverage',
+  };
+}
+
+async function main() {
+  if (process.argv[2] !== '--domains' || !process.argv[3] || process.argv.length !== 4) {
+    throw new Error('Usage: node mapping-campaign.mjs --domains host.example[,other.example]');
+  }
+  const operatorPath = process.env.QUEST_OPERATOR_CONFIG ??
+    path.join(homedir(), '.local', 'share', 'quest-harness', 'operator.json');
+  const config = JSON.parse(await readFile(operatorPath, 'utf8'));
+  config.surreal.password = config.surreal.password ??
+    (config.surreal.passwordFile ? (await readFile(config.surreal.passwordFile, 'utf8')).trim() :
+      process.env.QUEST_SURREAL_PASSWORD);
+  config.goal = { domains: process.argv[3].split(',').map((item) => item.trim()).filter(Boolean) };
+  const result = await runMappingCampaign(config);
+  process.stdout.write(JSON.stringify(result) + '\n');
+  if (result.status.endsWith('_interrupted')) process.exitCode = 1;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    process.stderr.write('Quest mapping campaign: ' + error.message + '\n');
+    process.exitCode = 1;
+  });
+}
