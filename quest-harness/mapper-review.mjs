@@ -284,7 +284,13 @@ export async function inspectObservedClaim(rawConfig, claimId) {
         !classifications.some((row) => id(row.in) === id(occurrence.id) && id(row.out) === actionId)) {
       throw new Error('Navigation definition does not match observed states and action');
     }
-    if (states.length !== 2) throw new Error('Navigation states are missing');
+    // Before and after are distinct observations, but a same-view UI action may
+    // classify both to one state. Two direct covers edges are still required above.
+    const stateIds = sorted(new Set(coveredIds.filter((value) => table(value) === 'ui_state')));
+    if (states.length !== stateIds.length ||
+        states.some((state) => !stateIds.includes(id(state.id)))) {
+      throw new Error('Navigation states are missing');
+    }
     definitions = [{ id: actionId, name: redacted(first(actions).name).slice(0, 120) },
       ...states.map((state) => ({ id: id(state.id), name: redacted(state.name).slice(0, 120) }))];
     action = { evidenceId: id(occurrence.id), action: receipt.action,
