@@ -53,7 +53,8 @@ try {
   if (!ready) throw new Error('SurrealDB did not start: ' + log);
   for (const file of ['application_mapping_schema.surql',
     'application_mapping_views.surql', 'application_mapping_coverage.surql',
-    'quest-harness/review-decisions.surql', 'quest-harness/case-contracts.surql']) {
+    'quest-harness/review-decisions.surql', 'quest-harness/case-contracts.surql',
+    'quest-harness/case-splits.surql']) {
     await query(await readFile(path.join(project, file), 'utf8'));
   }
   await query(`
