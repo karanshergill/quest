@@ -70,6 +70,9 @@ try {
   await query(base, await readFile(path.join(project, 'application_mapping_schema.surql'), 'utf8'));
   await query(base, await readFile(path.join(project, 'application_mapping_views.surql'), 'utf8'));
   await query(base, await readFile(path.join(project, 'application_mapping_coverage.surql'), 'utf8'));
+  for (const file of ['review-decisions.surql', 'case-contracts.surql', 'case-splits.surql']) {
+    await query(base, await readFile(path.join(project, 'quest-harness', file), 'utf8'));
+  }
   await query(base, `
     CREATE application:fixture SET slug='fixture', name='Fixture';
     CREATE environment:fixture SET application=application:fixture, slug='fixture', name='Fixture';
@@ -225,12 +228,13 @@ try {
   });
   assert.equal(caseProgress.status, 'observed_unmapped');
   assert.equal(caseProgress.observedContext, 'observation_context:fixture');
-  assert.equal(caseProgress.evidenceRefs.length, 2);
+  assert.equal(caseProgress.evidenceRefs.length, 3);
+  assert.equal(caseProgress.evidenceRefs.includes(detailView.observation), true);
   assert.equal(repeatedProgress.addedEvidenceRefs.length, 0);
   assert.equal(caseProgress.checkMap, 0);
   const [caseRows] = await query(base, 'SELECT status, observed_context, evidence_refs FROM coverage_case:fixture_view;');
   assert.equal(caseRows[0].status, 'observed_unmapped');
-  assert.equal(caseRows[0].evidence_refs.length, 2);
+  assert.equal(caseRows[0].evidence_refs.length, 3);
 
   // A fresh autonomous run starts from an exact domain and a same-job capture.
   // It does not import the manually seeded fixture scope or its case queue.
