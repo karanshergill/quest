@@ -6,6 +6,7 @@ import { runMappingGoal, validateGoal } from './coordinator.mjs';
 import { runReviewGoal } from './review-only.mjs';
 import { runContractReviewGoal, runCaseSplitGoal } from './case-review-only.mjs';
 import { runCaseProposalGoal } from './case-proposal-only.mjs';
+import { runEndpointClosureGoal } from './case-endpoint-closure.mjs';
 import { resolveDomainScope } from './mapper-bootstrap.mjs';
 import { readScopeInventory } from './scope-inventory.mjs';
 
@@ -110,6 +111,7 @@ export async function readCampaignInventories(config) {
 export async function runMappingCampaign(config, {
   map = runMappingGoal,
   review = runReviewGoal,
+  endpointClosure = runEndpointClosureGoal,
   splitReview = runCaseSplitGoal,
   propose = runCaseProposalGoal,
   caseReview = runContractReviewGoal,
@@ -131,7 +133,7 @@ export async function runMappingCampaign(config, {
   for (let number = 1; number <= maxRounds; number++) {
     const round = { number, mappingStatus: 'not_run',
       mappingRunId: null, claimReviewStatus: 'not_run',
-      splitReviewStatus: 'not_run', proposalStatus: 'not_run',
+      endpointClosureStatus: 'not_run', splitReviewStatus: 'not_run', proposalStatus: 'not_run',
       caseReviewStatus: 'not_run', structuralProgress: false,
       evidenceEffortProgress: false };
     const refreshAfterInterruption = async () => {
@@ -188,6 +190,34 @@ export async function runMappingCampaign(config, {
         rounds.push(round);
         break;
       }
+    }
+    if (config.campaignEndpointClosure !== false && inventories.some((item) =>
+      (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
+      let closed;
+      try { closed = await endpointClosure(settings); }
+      catch (error) {
+        round.endpointClosureStatus = 'error';
+        round.errorType = String(error?.name ?? 'Error').slice(0, 80);
+        status = 'endpoint_closure_error';
+        await refreshAfterInterruption();
+        rounds.push(round);
+        break;
+      }
+      round.endpointClosureStatus = closed.status;
+      round.endpointCasesEnriched = (closed.results ?? [])
+        .reduce((total, item) => total + (item.enriched ?? 0), 0);
+      round.endpointRefsAdded = (closed.results ?? [])
+        .reduce((total, item) => total + (item.endpointsAdded ?? 0), 0);
+      round.endpointCasesBlocked = (closed.results ?? [])
+        .reduce((total, item) => total + (item.blocked ?? 0), 0);
+      if (!['done', 'partial'].includes(closed.status)) {
+        status = 'endpoint_closure_interrupted';
+        await refreshAfterInterruption();
+        rounds.push(round);
+        break;
+      }
+      // A verified case may proceed even when a different case remains
+      // blocked. The split/proposal reviewers reread exact evidence.
     }
     if (config.campaignSplitReview !== false && inventories.some((item) =>
       (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
