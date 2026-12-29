@@ -24,3 +24,16 @@ paths. Evidence IDs resolve against the handoff and the operator's private
 The report is an index of observed evidence. Truncated control samples, one
 account context, unresolved cases and candidate claims remain explicit. It
 does not assert application-wide completeness or server-side outcomes.
+
+## Case lineage and offline review
+
+The active case denominator excludes a superseded aggregate parent. Its original evidence
+remains in the export, while an immutable split record accounts for every assigned
+observation and interaction. Derived children remain observed and open until their own
+exact path contracts are independently reviewed and reconciled. The report shows
+contract and split IDs, decision outcomes, assignment digests, and lineage audit counts.
+
+The private `review.bundle.gz` can carry the verified captures with this handoff.
+Use `handoff-bundle.mjs index` and `trace` to follow a case through its contract,
+decision, parent or children, evidence IDs, and artifact IDs without revisiting the
+application or querying SurrealDB. See `HANDOFF-BUNDLE.md` for the local commands.
