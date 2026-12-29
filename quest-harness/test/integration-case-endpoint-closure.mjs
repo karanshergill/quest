@@ -115,16 +115,11 @@ try {
   const queue = await readEndpointClosureQueue(config);
   assert.deepEqual(queue.eligible, ['fixture.old']);
   await query('UPDATE ONLY ' + transition.receiptArtifact + ' SET sha256 = NONE;');
-  await assert.rejects(enrichCaseEndpoints(config, 'fixture.old', { inspectOnly: true }), (error) => {
-    assert.equal(endpointBlockerCode(error), 'artifact_digest_missing_receipt');
-    return true;
-  });
-  await query('UPDATE ONLY ' + transition.receiptArtifact +
-    ' SET sha256 = "' + sha(bytes) + '";');
   const inspected = await enrichCaseEndpoints(config, 'fixture.old', { inspectOnly: true });
   assert.equal(inspected.status, 'verified');
   assert.equal(inspected.added, 1);
   assert.equal((await query('SELECT id FROM quest_case_endpoint_enrichment;'))[0].length, 0);
+  assert.equal((await query('SELECT sha256 FROM ' + transition.receiptArtifact + ';'))[0][0].sha256 ?? null, null);
   await writeFile(receiptPath, Buffer.from('tampered fixture receipt'));
   await assert.rejects(enrichCaseEndpoints(config, 'fixture.old'), (error) => {
     assert.equal(endpointBlockerCode(error), 'artifact_digest_mismatch');
@@ -142,7 +137,7 @@ try {
   assert.equal((await enrichCaseEndpoints(config, 'fixture.old')).status, 'unchanged');
   const [oldRows, auditRows] = await query(
     'SELECT status, evidence_refs, map_records FROM coverage_case:fixture_old;' +
-    'SELECT old_evidence_refs, added_evidence_refs, new_evidence_refs, ' +
+    'SELECT old_evidence_refs, added_evidence_refs, new_evidence_refs, digest_added_artifact_refs, ' +
     'verified_artifact_sha256, verified_manifest_sha256 FROM quest_case_endpoint_enrichment;');
   assert.equal(oldRows[0].status, 'observed_unmapped');
   assert.equal(oldRows[0].evidence_refs.length, 3);
@@ -152,15 +147,23 @@ try {
   assert.deepEqual(auditRows[0].added_evidence_refs.map(String),
     [observations[1].observation]);
   assert.equal(auditRows[0].new_evidence_refs.length, 3);
+  assert.deepEqual(auditRows[0].digest_added_artifact_refs.map(String),
+    [transition.receiptArtifact]);
   assert.match(auditRows[0].verified_artifact_sha256, /^[a-f0-9]{64}$/);
   assert.match(auditRows[0].verified_manifest_sha256, /^[a-f0-9]{64}$/);
+  assert.equal((await query('SELECT sha256 FROM ' + transition.receiptArtifact + ';'))[0][0].sha256,
+    sha(bytes));
   // The fixed future writer receives 1O/1I, verifies the same evidence, and
-  // includes the recorded second endpoint within its guarded transaction.
+  // includes the recorded second endpoint and restores a missing receipt
+  // digest within its guarded transaction.
+  await query('UPDATE ONLY ' + transition.receiptArtifact + ' SET sha256 = NONE;');
   const future = await recordMapCaseProgress(config, { caseSourceId: 'fixture.future',
     evidenceIds: [observations[0].observation, transition.interaction] });
   assert.deepEqual(future.evidenceRefs,
     [observations[0].observation, transition.interaction, observations[1].observation]);
   assert.equal(future.status, 'observed_unmapped');
+  assert.equal((await query('SELECT sha256 FROM ' + transition.receiptArtifact + ';'))[0][0].sha256,
+    sha(bytes));
   const [claimRows, audits] = await query(
     'SELECT standing FROM ' + transition.claim + ';' +
     'SELECT id FROM quest_case_endpoint_enrichment;');
