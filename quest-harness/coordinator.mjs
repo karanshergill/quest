@@ -21,6 +21,7 @@ import { createInterceptorBrowserExtension } from "./mapper-interceptor.mjs";
 import { createMapperExtension } from "./mapper-db.mjs";
 import { createTransitionExtension } from "./mapper-transition.mjs";
 import { createCaseProgressExtension } from "./mapper-case.mjs";
+import { createCaseContractProposalExtension } from "./case-contract.mjs";
 import { createGoalInventoryExtension, readScopeInventory } from "./scope-inventory.mjs";
 import { createDynamicMapperExtension, MapperJobDoc } from "./mapper-dynamic.mjs";
 import { createBootstrapExtension, resolveDomainScope } from "./mapper-bootstrap.mjs";
@@ -166,7 +167,13 @@ capture, call record_map_case_progress with its source ID and this job's recorde
 observation and interaction IDs. A discovery slice has an empty delegated queue; only
 cases it registered from its own verified captures can progress in that job. Case progress moves
 unvisited to observed_unmapped with typed evidence; it never reconciles the case or
-accepts candidate claims. Leave unobserved cases unvisited and report the difference.
+accepts candidate claims. For an observed case already delegated by caseIds, call
+propose_case_contract when its exact linked evidence forms a narrow observed path:
+list every state observation, definition, claim, visible quote, and every performed
+action receipt, definition, claim, and before/after observation in order. A single
+state contract asserts visible presence only. A proposal is neither review nor
+reconciliation; independent browser-free reviewers check it after claim review.
+Leave unobserved cases unvisited and report the difference.
 Report record IDs, evidence references, candidate versus active standing, unresolved cases,
 check_map, and the next safe slice. Do not place credentials or personal values in the report.` +
   '\n' + MAPPER_DEPTH_INSTRUCTIONS;
@@ -584,8 +591,9 @@ export async function runMappingJob(config, { models } = {}) {
   const db = createMapperExtension(mappingConfig);
   const transition = createTransitionExtension(mappingConfig);
   const caseProgress = createCaseProgressExtension(mappingConfig);
+  const caseContract = createCaseContractProposalExtension(mappingConfig);
   const coordinator = createCoordinatorExtension({
-    mapperExtensions: [browser, db, transition, caseProgress],
+    mapperExtensions: [browser, db, transition, caseProgress, caseContract],
     mapperModel,
     mapperMaxTurns: config.mapperMaxTurns ?? 40,
   });
@@ -594,6 +602,7 @@ export async function runMappingJob(config, { models } = {}) {
   registry.install(db);
   registry.install(transition);
   registry.install(caseProgress);
+  registry.install(caseContract);
   registry.install(coordinator);
   const storageFile = config.storageFile
     ?? path.join(homedir(), ".local", "share", "quest-harness", "agent.sqlite");
@@ -677,6 +686,7 @@ export async function runMappingGoal(config, {
       : createBrowserExtension(browserConfig);
     return [browser, createMapperExtension(mappingConfig),
       createTransitionExtension(mappingConfig), createCaseProgressExtension(mappingConfig),
+      createCaseContractProposalExtension(mappingConfig),
       createBootstrapExtension({ ...mappingConfig,
         allowedOrigins: [domainOrigin(job.domain)] })];
   };
