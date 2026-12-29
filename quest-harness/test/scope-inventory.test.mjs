@@ -48,13 +48,14 @@ test('inventory counts only claims supporting evidence linked to its scoped case
       { id: 'claim:entry', standing: 'candidate' },
     ]]);
     if (statements.length === 5) return sqlReply([
-      [{ id: 'ui_observation:entry', source_id: 'job/entry',
+      [{ id: 'ui_observation:entry', context: 'observation_context:fixture', source_id: 'job/entry',
         address_shown: 'https://fixture.example/home?tab=contracts&secret=ignored' },
-      { id: 'ui_observation:extra', source_id: 'job/extra',
+      { id: 'ui_observation:extra', context: 'observation_context:fixture', source_id: 'job/extra',
         address_shown: 'https://fixture.example/explore/123?search=private' }],
-      [{ id: 'interaction_occurrence:extra', source_id: 'job/open-extra',
+      [{ id: 'interaction_occurrence:extra', context: 'observation_context:fixture', source_id: 'job/open-extra',
         before: 'ui_observation:entry', after: 'ui_observation:extra' }],
     ]);
+    if (statements.length === 6) return sqlReply([[], []]);
     throw new Error('Unexpected inventory query');
   } });
   assert.equal(inventory.bootstrapNeeded, false);
@@ -91,15 +92,16 @@ test('frontier includes only the declared origin and strips arbitrary URL values
       if (calls === 2) return sqlReply([[], { db_ready: false, total: 0 },
         { number: 0, gaps: [] }, { number: 0, rules_checked: 1 }]);
       if (calls === 3) return sqlReply([
-        [{ id: 'ui_observation:one', source_id: 'job/one',
+        [{ id: 'ui_observation:one', context: 'observation_context:fixture', source_id: 'job/one',
           address_shown: 'https://fixture.example/profile/jane-doe?tab=availability&email=a@example.com' },
-        { id: 'ui_observation:two', source_id: 'job/two',
+        { id: 'ui_observation:two', context: 'observation_context:fixture', source_id: 'job/two',
           address_shown: 'https://else.example/home?tab=contracts' }],
-        [{ id: 'interaction_occurrence:one', source_id: 'job/one-click',
+        [{ id: 'interaction_occurrence:one', context: 'observation_context:fixture', source_id: 'job/one-click',
           before: 'ui_observation:one', after: 'ui_observation:one' },
-        { id: 'interaction_occurrence:two', source_id: 'job/two-click',
+        { id: 'interaction_occurrence:two', context: 'observation_context:fixture', source_id: 'job/two-click',
           before: 'ui_observation:two', after: 'ui_observation:two' }],
       ]);
+      if (calls === 4) return sqlReply([[], []]);
       throw new Error('Unexpected query');
     } });
   assert.equal(inventory.bootstrapNeeded, true);
