@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { runMappingGoal, validateGoal } from './coordinator.mjs';
 import { runReviewGoal } from './review-only.mjs';
 import { runContractReviewGoal, runCaseSplitGoal } from './case-review-only.mjs';
+import { runCaseProposalGoal } from './case-proposal-only.mjs';
 import { resolveDomainScope } from './mapper-bootstrap.mjs';
 import { readScopeInventory } from './scope-inventory.mjs';
 
@@ -110,6 +111,7 @@ export async function runMappingCampaign(config, {
   map = runMappingGoal,
   review = runReviewGoal,
   splitReview = runCaseSplitGoal,
+  propose = runCaseProposalGoal,
   caseReview = runContractReviewGoal,
   readInventories = readCampaignInventories,
 } = {}) {
@@ -129,7 +131,8 @@ export async function runMappingCampaign(config, {
   for (let number = 1; number <= maxRounds; number++) {
     const round = { number, mappingStatus: 'not_run',
       mappingRunId: null, claimReviewStatus: 'not_run',
-      splitReviewStatus: 'not_run', caseReviewStatus: 'not_run', structuralProgress: false,
+      splitReviewStatus: 'not_run', proposalStatus: 'not_run',
+      caseReviewStatus: 'not_run', structuralProgress: false,
       evidenceEffortProgress: false };
     const refreshAfterInterruption = async () => {
       try {
@@ -202,6 +205,27 @@ export async function runMappingCampaign(config, {
       round.splitReviewsDelegated = reviewed.reviewsDelegated ?? 0;
       if (reviewed.status !== 'done') {
         status = 'split_review_interrupted';
+        await refreshAfterInterruption();
+        rounds.push(round);
+        break;
+      }
+    }
+    if (config.campaignProposal !== false && inventories.some((item) =>
+      (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
+      let proposed;
+      try { proposed = await propose(settings); }
+      catch (error) {
+        round.proposalStatus = 'error';
+        round.errorType = String(error?.name ?? 'Error').slice(0, 80);
+        status = 'proposal_error';
+        await refreshAfterInterruption();
+        rounds.push(round);
+        break;
+      }
+      round.proposalStatus = proposed.status;
+      round.proposalsDelegated = proposed.proposalsDelegated ?? proposed.reviewsDelegated ?? 0;
+      if (proposed.status !== 'done') {
+        status = 'proposal_interrupted';
         await refreshAfterInterruption();
         rounds.push(round);
         break;
