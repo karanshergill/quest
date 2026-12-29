@@ -69,6 +69,7 @@ async function sql(config, statement) {
 function emptyFrontier() {
   return { observationsTotal: 0, interactionsTotal: 0, linkedObservations: 0,
     linkedInteractions: 0, stateCount: 0, states: [], moreStates: false,
+    stateFingerprint: createHash('sha256').update('[]').digest('hex'), statePageNeeded: false,
     unlinkedObservations: { count: 0, sample: [] },
     unlinkedInteractions: { count: 0, sample: [] }, truncated: false,
     controls: { status: 'empty', routes: [], ambiguousInteractions: [],
@@ -236,6 +237,8 @@ async function readFrontier(config, context, caseRows, evidenceIds) {
     observationsTotal: observationCount, interactionsTotal: interactionCount,
     linkedObservations, linkedInteractions,
     stateCount: allStates.length, moreStates: allStates.length > STATE_LIMIT,
+    stateFingerprint: createHash('sha256').update(JSON.stringify(allStates.map((state) => state.key))).digest('hex'),
+    statePageNeeded: allStates.length > STATE_LIMIT,
     states: allStates.slice(0, STATE_LIMIT).map((state) => ({
       ...state, caseSourceIds: [...state.caseSourceIds].sort().slice(0, 8),
     })),
