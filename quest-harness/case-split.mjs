@@ -233,7 +233,25 @@ export async function inspectCaseSplit(raw, parentSourceId) {
       note: 'Suggestions partition verified evidence; they do not certify the meaning of a child label or reconcile any case.',
     };
   } catch (error) {
-    return { eligible: false, parentSourceId, blockers: [error.message],
+    const safeBlockers = new Set([
+      'Parent is missing or ambiguous in exact scope',
+      'Parent is not an open observed aggregate',
+      'Parent evidence is empty, duplicated, malformed, or beyond split budget',
+      'Parent evidence or earlier case review is not eligible',
+      'Observation is outside the exact actor or origin',
+      'Interaction is outside the exact actor or UI source',
+      'Evidence lacks valid captured artifacts',
+      'Captured artifact index is incomplete',
+      'Captured artifact is outside the exact application',
+      'Unverified artifact metadata', 'Artifact outside private evidence root',
+      'Artifact is not a bounded regular file', 'Artifact symlink or root escape',
+      'Artifact bytes disagree with recorded SHA-256',
+      'Capture edge disagrees with verified artifact',
+      'Observation screenshot or snapshot edge is missing or ambiguous',
+      'Performed interaction receipt is missing or ambiguous',
+    ]);
+    return { eligible: false, parentSourceId,
+      blockers: [safeBlockers.has(error.message) ? error.message : 'split_candidate_query_unavailable'],
       note: 'No split is written when scope, evidence, or digest verification fails.' };
   }
 }
