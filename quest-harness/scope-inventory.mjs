@@ -8,6 +8,8 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
 const EVIDENCE_ID = /^(?:ui_observation|interaction_occurrence|artifact):[a-z][a-z0-9_]{0,79}$/;
 const CLAIM_ID = /^claim:[a-z][a-z0-9_]{0,79}$/;
+const INTEGRITY_ID = /^[a-z][a-z0-9_]{0,63}:[a-z][a-z0-9_]{0,79}$/;
+const INTEGRITY_RULE = /^[a-z][a-z0-9 -]{0,79}$/;
 const STATE_LIMIT = 50;
 const SAMPLE_LIMIT = 20;
 const CONTROL_PER_ROUTE = 12;
@@ -251,6 +253,40 @@ async function readFrontier(config, context, caseRows, evidenceIds) {
   };
 }
 
+/** Bounded integrity leads omit diagnostic prose and semantic labels from check_map. */
+async function readIntegrityLeads(config, context, report) {
+  const raw = Array.isArray(report?.problems) ? report.problems : [];
+  const sample = raw.slice(0, SAMPLE_LIMIT).map((problem) => {
+    const id = idText(problem?.id);
+    return { rule: INTEGRITY_RULE.test(problem?.rule ?? '') ? problem.rule : 'unrecognized rule',
+      id: INTEGRITY_ID.test(id) ? id : null, focusKeys: [] };
+  });
+  const stateIds = [...new Set(sample.map((item) => item.id)
+    .filter((id) => id?.startsWith('ui_state:')))];
+  let focusTruncated = false;
+  if (config.allowedOrigin && stateIds.length) {
+    const [links] = await sql(config,
+      'SELECT in, out, in.context AS observation_context, in.address_shown AS address_shown ' +
+      'FROM instance_of WHERE out IN [' + stateIds.join(',') + '] ' +
+      "AND record::tb(in) = 'ui_observation' LIMIT 1001;");
+    if (!Array.isArray(links)) throw new Error('Scoped integrity observation links are malformed');
+    focusTruncated = links.length > 1000;
+    if (!focusTruncated) for (const item of sample) {
+      if (!item.id?.startsWith('ui_state:')) continue;
+      item.focusKeys = [...new Set(links
+        .filter((row) => idText(row.out) === item.id &&
+          idText(row.observation_context) === context)
+        .map((row) => routeState(row.address_shown, config.allowedOrigin)?.key)
+        .filter(Boolean))].sort().slice(0, 3);
+    }
+  }
+  return { problems: sample,
+    moreProblems: raw.length > SAMPLE_LIMIT ||
+      (typeof report?.number === 'number' && report.number > sample.length),
+    unsupportedIdCount: sample.filter((item) => !item.id).length,
+    focusTruncated };
+}
+
 /** The coordinator reads the declared inventory and integrity, without browser or write tools. */
 export async function readScopeInventory(rawConfig) {
   const config = configFor(rawConfig);
@@ -270,7 +306,8 @@ export async function readScopeInventory(rawConfig) {
       bootstrapReason: !appExists ? 'application_missing' : !scopeExists ? 'scope_missing' : 'context_missing',
       total: 0, recordsTotal: 0, counts: { reconciled: 0, observed_unmapped: 0, unvisited: 0, blocked: 0, excluded: 0, superseded: 0 },
       cases: [], coverage: { ready: false, total: 0 }, gaps: { number: null, sample: [], more: false },
-      checkMap: { number: null, rulesChecked: null },
+      checkMap: { number: null, rulesChecked: null, problems: [], moreProblems: false,
+        unsupportedIdCount: 0, focusTruncated: false },
       claimStanding: { basis: 'claims supporting inventoried case evidence', active: 0,
         candidate: 0, disputed: 0, withdrawn: 0, other: 0, linkedEvidenceCount: 0,
         candidateClaimIds: [] },
@@ -327,6 +364,7 @@ export async function readScopeInventory(rawConfig) {
   const coverageReport = first(coverage);
   const gapReport = first(gaps);
   const checkReport = first(check);
+  const integrity = await readIntegrityLeads(config, context, checkReport);
   return {
     application, scope, context, bootstrapNeeded: cases.length === 0,
     bootstrapReason: cases.length === 0 ? 'inventory_empty' : null,
@@ -344,7 +382,8 @@ export async function readScopeInventory(rawConfig) {
         wouldCloseIt: label(gap.would_close_it),
       })) : [], more: Boolean(gapReport?.more?.gaps) },
     checkMap: { number: typeof checkReport?.number === 'number' ? checkReport.number : null,
-      rulesChecked: typeof checkReport?.rules_checked === 'number' ? checkReport.rules_checked : null },
+      rulesChecked: typeof checkReport?.rules_checked === 'number' ? checkReport.rules_checked : null,
+      ...integrity },
     claimStanding, frontier,
   };
 }
