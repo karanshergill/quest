@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runMappingGoal, validateGoal } from './coordinator.mjs';
 import { runReviewGoal } from './review-only.mjs';
-import { runCaseReviewGoal } from './case-review-only.mjs';
+import { runContractReviewGoal } from './case-review-only.mjs';
 import { resolveDomainScope } from './mapper-bootstrap.mjs';
 import { readScopeInventory } from './scope-inventory.mjs';
 
@@ -86,7 +86,7 @@ export async function readCampaignInventories(config) {
 export async function runMappingCampaign(config, {
   map = runMappingGoal,
   review = runReviewGoal,
-  caseReview = runCaseReviewGoal,
+  caseReview = runContractReviewGoal,
   readInventories = readCampaignInventories,
 } = {}) {
   const goal = validateGoal(config.goal ?? { domains: config.domains }, config.browser);
