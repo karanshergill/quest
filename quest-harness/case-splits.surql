@@ -15,7 +15,7 @@ DEFINE FIELD OVERWRITE request_sha256 ON quest_case_split TYPE string READONLY A
 DEFINE FIELD OVERWRITE verified_artifact_sha256 ON quest_case_split TYPE string READONLY ASSERT $value = /^[a-f0-9]{64}$/;
 DEFINE FIELD OVERWRITE reason ON quest_case_split TYPE string READONLY ASSERT string::len($value) >= 40 AND string::len($value) <= 400;
 DEFINE FIELD OVERWRITE prior_review_refs ON quest_case_split TYPE array<record<quest_case_contract_review>> REFERENCE ON DELETE REJECT READONLY;
-DEFINE FIELD OVERWRITE reviewer_job_id ON quest_case_split TYPE string READONLY ASSERT $value = /^quest_[a-f0-9]{24}\.split_[a-f0-9]{20}$/;
+DEFINE FIELD OVERWRITE reviewer_job_id ON quest_case_split TYPE string READONLY ASSERT $value = /^quest_[a-f0-9]{24}\.case_[a-f0-9]{20}$/;
 DEFINE FIELD OVERWRITE reviewer ON quest_case_split TYPE string READONLY ASSERT $value = 'quest-split-reviewer';
 DEFINE FIELD OVERWRITE recorded_at ON quest_case_split TYPE datetime DEFAULT time::now() READONLY;
 DEFINE INDEX OVERWRITE quest_case_split_parent ON quest_case_split FIELDS parent UNIQUE;
