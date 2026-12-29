@@ -1,18 +1,15 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { deriveControlFrontier } from './control-frontier.mjs';
+import { deriveScopedFrontierFromRows, readPagedScopedEvidence } from './control-frontier-cli.mjs';
 import { obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
 const EVIDENCE_ID = /^(?:ui_observation|interaction_occurrence):[a-z][a-z0-9_]{0,79}$/;
 const CLAIM_ID = /^claim:[a-z][a-z0-9_]{0,79}$/;
-const OBSERVATION_LIMIT = 2000;
-const INTERACTION_LIMIT = 2000;
 const STATE_LIMIT = 50;
 const SAMPLE_LIMIT = 20;
-const CONTROL_SCAN_LIMIT = 160;
 const CONTROL_PER_ROUTE = 12;
 const first = (value) => Array.isArray(value) ? value[0] : value;
 const idText = (value) => typeof value === 'string' ? value :
@@ -100,96 +97,45 @@ function routeState(address, allowedOrigin) {
 }
 
 /** Build bounded control leads only from scoped, locally verified captures. */
-export async function readControlLeads(config, observationRows, interactionRows) {
+export async function readControlLeads(config, observationRows, interactionRows, source = {}) {
   if (!config.allowedOrigin || !path.isAbsolute(config.evidenceRoot ?? '')) {
     return { status: 'unavailable', reason: 'evidence_root_or_origin_missing',
       routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] },
       outOfWindowInteractionCount: 0, outOfWindowInteractions: { count: 0, sample: [] },
-      sourceWindow: null, sourceTruncated: null,
-      snapshotCutoff: null, newerEvidenceDeferred: null, truncated: true };
+      sourceWindow: source.sourceWindow ?? null, sourceTruncated: source.sourceTruncated ?? null,
+      snapshotCutoff: source.snapshotCutoff ?? null,
+      newerEvidenceDeferred: source.newerEvidenceDeferred ?? null, truncated: true };
   }
-  const recent = (rows) => [...rows].sort((a, b) =>
-    (Date.parse(b.observed_at) || 0) - (Date.parse(a.observed_at) || 0));
-  const eligibleObservations = recent(observationRows)
-    .filter((row) => EVIDENCE_ID.test(idText(row.id)) &&
-      idText(row.id).startsWith('ui_observation:'));
-  const eligibleInteractions = recent(interactionRows)
-    .filter((row) => EVIDENCE_ID.test(idText(row.id)) &&
-      idText(row.id).startsWith('interaction_occurrence:'));
-  const observations = eligibleObservations.slice(0, CONTROL_SCAN_LIMIT);
-  const interactions = eligibleInteractions.slice(0, CONTROL_SCAN_LIMIT);
-  const sourceWindow = { observationLimit: CONTROL_SCAN_LIMIT,
-    interactionLimit: CONTROL_SCAN_LIMIT,
-    observationsOmittedAtLeast: Math.max(0, eligibleObservations.length - observations.length),
-    interactionsOmittedAtLeast: Math.max(0, eligibleInteractions.length - interactions.length) };
-  const sourceTruncated = sourceWindow.observationsOmittedAtLeast > 0 ||
-    sourceWindow.interactionsOmittedAtLeast > 0;
-  const occurrenceIds = [...observations, ...interactions].map((row) => idText(row.id));
-  if (!occurrenceIds.length) return { status: 'empty', routes: [],
-    ambiguousInteractions: [], failures: { count: 0, sample: [] },
-    observationsScanned: 0, observationsVerified: 0, interactionsScanned: 0,
-    outOfWindowInteractionCount: 0, outOfWindowInteractions: { count: 0, sample: [] },
-    sourceWindow, sourceTruncated, snapshotCutoff: null, newerEvidenceDeferred: null,
-    truncated: sourceTruncated };
-  const maxLinks = CONTROL_SCAN_LIMIT * 3;
-  const [links] = await sql(config,
-    `SELECT in, out, position, content FROM captured_in WHERE in IN [${occurrenceIds.join(',')}] LIMIT ${maxLinks + 1};`);
-  if (links.length > maxLinks) return { status: 'truncated', reason: 'capture_links_exceed_bound',
-    routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] },
-    outOfWindowInteractionCount: 0, outOfWindowInteractions: { count: 0, sample: [] },
-    sourceWindow, sourceTruncated: true,
-    snapshotCutoff: null, newerEvidenceDeferred: null, truncated: true };
-  const artifactIds = [...new Set(links.map((row) => idText(row.out)))];
-  if (artifactIds.some((value) => !/^artifact:[a-z][a-z0-9_]{0,79}$/.test(value))) {
-    throw new Error('Control frontier contains an invalid artifact reference');
-  }
-  const [artifacts] = artifactIds.length ? await sql(config,
-    `SELECT id, application, source, reference, sha256, availability FROM artifact WHERE id IN [${artifactIds.join(',')}] LIMIT ${maxLinks + 1};`) : [[]];
-  if (artifacts.length > maxLinks) throw new Error('Control frontier artifact result exceeds bound');
-  const byArtifact = new Map(artifacts
-    .filter((item) => idText(item.application) === record('application', config.applicationId) &&
-      item.source === 'app_explorer' && item.availability === 'available')
-    .map((item) => [idText(item.id), item]));
-  const byOccurrence = new Map();
-  for (const link of links) {
-    const from = idText(link.in);
-    if (!byOccurrence.has(from)) byOccurrence.set(from, []);
-    byOccurrence.get(from).push(link);
-  }
-  const capture = (occurrenceId, position) => {
-    const matches = (byOccurrence.get(occurrenceId) ?? []).filter((row) => String(row.position) === String(position));
-    return matches.length === 1 ? { link: matches[0],
-      artifact: byArtifact.get(idText(matches[0].out)) } : {};
+  const sourceWindow = source.sourceWindow ?? {
+    observationLimit: Math.max(observationRows.length, 1),
+    interactionLimit: Math.max(interactionRows.length, 1),
+    observationsOmittedAtLeast: 0, interactionsOmittedAtLeast: 0,
   };
-  const captureRows = observations.map((row) => {
-    const screenshot = capture(idText(row.id), 'screenshot').artifact;
-    const snapshot = capture(idText(row.id), 'accessibility snapshot').artifact;
-    return { evidenceId: idText(row.id), sourceId: row.source_id, url: row.address_shown,
-      screenshotPath: screenshot?.reference, screenshotSha256: screenshot?.sha256,
-      snapshotPath: snapshot?.reference, snapshotSha256: snapshot?.sha256 };
-  });
-  const actionRows = interactions.map((row) => {
-    const receipt = capture(idText(row.id), 1);
-    return { evidenceId: idText(row.id), sourceId: row.source_id,
-      beforeEvidenceId: idText(row.before), afterEvidenceId: idText(row.after),
-      receiptPath: receipt.artifact?.reference,
-      receiptSha256: receipt.link?.content?.sha256 && receipt.artifact?.sha256 &&
-        receipt.link.content.sha256 !== receipt.artifact.sha256 ? null :
-        receipt.artifact?.sha256 ?? receipt.link?.content?.sha256 ?? null };
-  });
+  const sourceTruncated = Boolean(source.sourceTruncated);
+  const eligibleObservations = observationRows.filter((row) =>
+    EVIDENCE_ID.test(idText(row.id)) && idText(row.id).startsWith('ui_observation:'));
+  const eligibleInteractions = interactionRows.filter((row) =>
+    EVIDENCE_ID.test(idText(row.id)) && idText(row.id).startsWith('interaction_occurrence:'));
+  if (!eligibleObservations.length && !eligibleInteractions.length) {
+    return { status: 'empty', routes: [], ambiguousInteractions: [],
+      failures: { count: 0, sample: [] }, observationsScanned: 0,
+      observationsVerified: 0, interactionsScanned: 0,
+      outOfWindowInteractionCount: 0, outOfWindowInteractions: { count: 0, sample: [] },
+      sourceWindow, sourceTruncated, snapshotCutoff: source.snapshotCutoff ?? null,
+      newerEvidenceDeferred: Boolean(source.newerEvidenceDeferred), truncated: sourceTruncated };
+  }
   let derived;
   try {
-    derived = await deriveControlFrontier({ origin: config.allowedOrigin,
-      evidenceRoot: config.evidenceRoot, observations: captureRows,
-      interactions: actionRows, knownObservationIds: eligibleObservations.map((row) => idText(row.id)),
-      maxObservations: CONTROL_SCAN_LIMIT,
-      maxInteractions: CONTROL_SCAN_LIMIT });
+    derived = await deriveScopedFrontierFromRows(config, config.allowedOrigin,
+      config.evidenceRoot, eligibleObservations, eligibleInteractions,
+      { snapshotCutoff: source.snapshotCutoff ?? null });
   } catch (error) {
+    if (!/ENOENT|EACCES|ENOTDIR/.test(String(error?.code ?? ''))) throw error;
     return { status: 'unavailable', reason: 'evidence_root_unreadable',
       routes: [], ambiguousInteractions: [], failures: { count: 0, sample: [] },
       outOfWindowInteractionCount: 0, outOfWindowInteractions: { count: 0, sample: [] },
-      sourceWindow, sourceTruncated,
-      snapshotCutoff: null, newerEvidenceDeferred: null, truncated: true };
+      sourceWindow, sourceTruncated, snapshotCutoff: source.snapshotCutoff ?? null,
+      newerEvidenceDeferred: Boolean(source.newerEvidenceDeferred), truncated: true };
   }
   const routes = derived.routes.slice(0, STATE_LIMIT).map((route) => ({
     key: route.key, controlCount: route.controlCount,
@@ -212,7 +158,8 @@ export async function readControlLeads(config, observationRows, interactionRows)
     outOfWindowInteractionCount: derived.outOfWindowInteractions.length,
     outOfWindowInteractions: { count: derived.outOfWindowInteractions.length,
       sample: derived.outOfWindowInteractions.slice(0, SAMPLE_LIMIT) },
-    sourceWindow, sourceTruncated, snapshotCutoff: null, newerEvidenceDeferred: null,
+    sourceWindow, sourceTruncated, snapshotCutoff: source.snapshotCutoff ?? null,
+    newerEvidenceDeferred: Boolean(source.newerEvidenceDeferred),
     observationsScanned: derived.observationsScanned,
     observationsVerified: derived.observationsVerified,
     interactionsScanned: derived.interactionsScanned,
@@ -222,14 +169,10 @@ export async function readControlLeads(config, observationRows, interactionRows)
 }
 
 async function readFrontier(config, context, caseRows, evidenceIds) {
-  const [observations, interactions] = await sql(config, [
-    `SELECT id, source_id, address_shown, observed_at FROM ui_observation WHERE context = ${context} LIMIT ${OBSERVATION_LIMIT + 1}`,
-    `SELECT id, source_id, before, after, observed_at FROM interaction_occurrence WHERE context = ${context} LIMIT ${INTERACTION_LIMIT + 1}`,
-  ].join(';\n') + ';');
-  if (!Array.isArray(observations) || !Array.isArray(interactions)) {
-    throw new Error('Scoped observation frontier is malformed');
-  }
-  const truncated = observations.length > OBSERVATION_LIMIT || interactions.length > INTERACTION_LIMIT;
+  const snapshotCutoff = new Date(Date.now() - 1).toISOString();
+  const scanned = await readPagedScopedEvidence(config, context, { snapshotCutoff });
+  const { observations, interactions } = scanned;
+  const truncated = scanned.sourceTruncated;
   const linked = new Set(evidenceIds);
   const caseByEvidence = new Map();
   for (const item of caseRows) for (const ref of item.evidence_refs ?? []) {
@@ -242,7 +185,7 @@ async function readFrontier(config, context, caseRows, evidenceIds) {
   const unseenObservations = [];
   let linkedObservations = 0;
   let observationCount = 0;
-  for (const item of observations.slice(0, OBSERVATION_LIMIT)) {
+  for (const item of observations) {
     const state = routeState(item.address_shown, config.allowedOrigin);
     if (!state) continue;
     const id = idText(item.id);
@@ -266,7 +209,7 @@ async function readFrontier(config, context, caseRows, evidenceIds) {
   const unseenInteractions = [];
   let interactionCount = 0;
   let linkedInteractions = 0;
-  for (const item of interactions.slice(0, INTERACTION_LIMIT)) {
+  for (const item of interactions) {
     const id = idText(item.id);
     if (!EVIDENCE_ID.test(id) || !id.startsWith('interaction_occurrence:')) continue;
     const beforeKey = observationKey.get(idText(item.before)) ?? null;
@@ -278,7 +221,8 @@ async function readFrontier(config, context, caseRows, evidenceIds) {
       beforeKey, afterKey });
   }
   const allStates = [...stateMap.values()].sort((a, b) => a.key.localeCompare(b.key));
-  const controls = await readControlLeads(config, observations, interactions);
+  const controls = await readControlLeads({ ...config, contextId: context },
+    observations, interactions, { ...scanned, snapshotCutoff });
   const represented = new Set((controls.routes ?? []).map((route) => route.key));
   const unrepresented = allStates.filter((state) => !represented.has(state.key));
   controls.unrepresentedObservedStates = {
