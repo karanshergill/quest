@@ -229,12 +229,18 @@ node mapping-campaign.mjs --domains work.mercor.com
 
 The main Pi root selects mapping slices and deploys mapper children in each
 round. The scheduler repeats root goals within a private round and idle budget,
-then launches browser-free claim review, reviewed case splitting, stored-evidence
-case proposals, and independent contract review in that order. It stops with a provisional status such as
-`stalled` or `budget_exhausted`, not a claim of whole-app coverage. The
-operator config can set `maxMappingRounds`, `maxIdleMappingRounds`,
-`maxReviewsPerGoal`, and `maxCasesPerReviewGoal`. An interrupted phase
-returns a fresh best-effort inventory and a nonzero CLI exit status.
+then runs browser-free claim review, verified endpoint closure for recorded
+before/action/after evidence, reviewed case splitting, stored-evidence case
+proposals, and independent contract review in that order. Endpoint closure
+uses existing captures and performed receipts; it never revisits the browser,
+accepts a claim, or reconciles a case. A blocked endpoint repair is counted
+while other verified cases proceed to independent review. The campaign stops
+with a provisional status such as `stalled` or `budget_exhausted`, not a claim
+of whole-app coverage. The operator config can set `maxMappingRounds`,
+`maxIdleMappingRounds`, `maxReviewsPerGoal`, and `maxCasesPerReviewGoal`.
+Set `campaignEndpointClosure: false` only to omit that repair phase.
+An interrupted phase returns a fresh best-effort inventory and a nonzero CLI
+exit status.
 
 The mapper can propose a machine-readable contract for an observed case:
 one to twelve state observations, up to eight performed action receipts,
@@ -246,6 +252,7 @@ claim by itself never closes a case. Run the phases separately when needed:
 
 ```sh
 node review-only.mjs --domains work.mercor.com
+node case-endpoint-closure-cli.mjs --domains work.mercor.com
 node case-split-cli.mjs --domains work.mercor.com
 node case-proposal-only.mjs --domains work.mercor.com
 node case-review-only.mjs --domains work.mercor.com
