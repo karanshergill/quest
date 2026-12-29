@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { obj, str, arr } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
-import { verifyScopedEndpointEvidence, endpointEvidenceGuards } from './case-endpoint-closure.mjs';
+import { verifyScopedEndpointEvidence, endpointEvidenceGuards, endpointReceiptDigestBackfillStatements } from './case-endpoint-closure.mjs';
 
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
 const CASE_SOURCE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$/;
@@ -191,6 +191,7 @@ export async function recordMapCaseProgress(rawConfig, rawInput) {
       'IF $proposals.len() != 0 OR $reviews.len() != 0 OR $splits.len() != 0' +
         ' { THROW "Case review or split changed before mapper evidence write" }',
       ...(endpointProof ? endpointEvidenceGuards(endpointProof) : []),
+      ...(endpointProof ? endpointReceiptDigestBackfillStatements(endpointProof) : []),
       'UPDATE ONLY ' + caseId + " SET status = 'observed_unmapped', observed_context = " + context +
         ", evidence_refs = array::distinct(array::concat(evidence_refs ?? [], [" + evidenceIds.join(',') +
         "])), checked_at = time::now() WHERE status IN ['unvisited','observed_unmapped'] AND (observed_context = NONE OR observed_context = " + context + ')',
