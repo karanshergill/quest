@@ -53,8 +53,9 @@ function evidenceIndex(handoff) {
   }
   const byId = new Map(artifacts.map((item) => [item.id, item]));
   for (const edge of handoff.captures ?? []) {
-    if (!byId.has(edge.out) || !SHA.test(edge.content?.sha256 ?? '') ||
-        edge.content.sha256 !== byId.get(edge.out).expectedSha256) {
+    if (!byId.has(edge.out) || (edge.content != null &&
+        (!SHA.test(edge.content.sha256 ?? '') ||
+          edge.content.sha256 !== byId.get(edge.out).expectedSha256))) {
       fail('Capture edge lacks a matching verified artifact digest');
     }
   }
@@ -109,6 +110,7 @@ function guide(handoff, manifest) {
     `Handoff fingerprint: ${handoff.fingerprintSha256}`,
     `Scope: ${handoff.scope}; context: ${handoff.context}`,
     `Verified artifact files: ${manifest.artifactCount}`,
+    `Capture links without their own digest: ${manifest.captureLinksWithoutDigest}`,
     `Verified capture sidecars: ${manifest.sidecarCount}`,
     `Capture sidecars unavailable: ${manifest.sidecarsUnavailable.length}`,
     '',
@@ -210,6 +212,7 @@ export async function createHandoffBundle({ handoff, evidenceRoot, destination, 
     format: FORMAT, domain: handoff.domain, origin: handoff.origin,
     scope: handoff.scope, context: handoff.context, handoffFingerprintSha256: handoff.fingerprintSha256,
     reportSha256: digest(Buffer.from(report)), artifactCount: index.size,
+    captureLinksWithoutDigest: (handoff.captures ?? []).filter((edge) => !edge.content).length,
     sidecarCount, sidecarsUnavailable, roleOutlines,
     evidenceBoundary: handoff.boundary,
     privacy: 'private raw captures; role outlines and report omit raw page text',
@@ -278,6 +281,10 @@ export async function verifyHandoffBundle(filename) {
     assetsById.set(item.id, item);
   }
   if (manifest.artifactCount !== index.size) fail('Artifact denominator mismatch');
+  if (manifest.captureLinksWithoutDigest !==
+      (handoff.captures ?? []).filter((edge) => !edge.content).length) {
+    fail('Capture link digest denominator mismatch');
+  }
   for (const item of index.values()) {
     const bundled = assetsById.get(item.id);
     if (!bundled || bundled.kind !== 'artifact' || bundled.relativePath !== item.relativePath ||
@@ -422,6 +429,7 @@ async function main() {
     else process.stdout.write(JSON.stringify({ domain: result.manifest.domain,
       scope: result.manifest.scope, artifactCount: result.manifest.artifactCount,
       sidecarCount: result.manifest.sidecarCount,
+      captureLinksWithoutDigest: result.manifest.captureLinksWithoutDigest,
       sidecarsUnavailable: result.manifest.sidecarsUnavailable.length,
       handoffFingerprintSha256: result.manifest.handoffFingerprintSha256,
       completeness: result.manifest.completeness }) + '\n');

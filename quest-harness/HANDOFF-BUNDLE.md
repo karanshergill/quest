@@ -53,7 +53,9 @@ per-file digests, exact scope IDs, denominators, and role counts derived from
 snapshots without labels or values. If a sidecar is unavailable, the manifest
 names the observation. A capture pair with a present but inconsistent sidecar
 fails creation. Network samples remain metadata leads, not proof of UI or
-server outcomes.
+server outcomes. Some older capture edges have no edge-level digest; the
+manifest counts them, and their linked artifact must still have a verified
+SHA-256. A conflicting edge-level digest fails creation.
 
 The creator refuses an unverified artifact, broken evidence reference,
 conflicting capture digest, unsafe path, foreign domain, changed file, or size

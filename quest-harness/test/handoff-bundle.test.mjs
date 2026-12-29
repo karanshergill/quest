@@ -34,7 +34,7 @@ function handoff(root, image, snapshot) {
     captures: [{ id: 'captured_in:image', in: 'ui_observation:first',
       out: 'artifact:image', position: 'screenshot', content: { sha256: sha(image) } },
     { id: 'captured_in:tree', in: 'ui_observation:first', out: 'artifact:tree',
-      position: 'accessibility snapshot', content: { sha256: sha(snapshot) } }],
+      position: 'accessibility snapshot', content: null }],
     artifacts: [{ id: 'artifact:image', relativePath: 'job/first.png',
       expectedSha256: sha(image), actualSha256: sha(image), status: 'verified' },
     { id: 'artifact:tree', relativePath: 'job/first.snapshot.txt',
@@ -78,6 +78,7 @@ test('blind reviewer verifies exact captures, graph, boundaries, and uncertainty
       destination: fx.destination, domain: 'fixture.example' });
     assert.equal(made.manifest.artifactCount, 2);
     assert.equal(made.manifest.sidecarCount, 1);
+    assert.equal(made.manifest.captureLinksWithoutDigest, 1);
     assert.equal((await stat(fx.destination)).mode & 0o777, 0o600);
     await rm(fx.root, { recursive: true });
     const review = await verifyHandoffBundle(fx.destination);
@@ -117,6 +118,12 @@ test('rejects foreign domain, changed bytes, unsafe path, and absent sidecar evi
     unsafe.fingerprintSha256 = sha(Buffer.from(JSON.stringify(body)));
     await assert.rejects(createHandoffBundle({ handoff: unsafe, evidenceRoot: fx.root,
       destination: fx.destination }), /Unsafe/);
+    const conflicting = structuredClone(fx.handoff);
+    conflicting.captures[1].content = { sha256: '0'.repeat(64) };
+    const { fingerprintSha256: old, ...conflictingBody } = conflicting;
+    conflicting.fingerprintSha256 = sha(Buffer.from(JSON.stringify(conflictingBody)));
+    await assert.rejects(createHandoffBundle({ handoff: conflicting, evidenceRoot: fx.root,
+      destination: fx.destination }), /Capture edge lacks a matching/);
     await writeFile(path.join(fx.root, 'job', 'first.png'), fx.image);
     const sidecar = path.join(fx.root, 'job', 'first.json');
     const altered = JSON.parse(await readFile(sidecar, 'utf8'));
