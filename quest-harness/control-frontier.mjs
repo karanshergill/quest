@@ -167,7 +167,9 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
           captureSourceIds: [row.sourceId] };
       });
       if (!routes.has(key)) routes.set(key, { key, observationIds: [], controls: new Map(),
-        capturesWithoutParsedControls: 0, controlsTruncated: false });
+        capturesWithoutParsedControls: 0, controlsTruncated: false,
+        attributedAttemptCount: 0, unattributedAttemptCount: 0,
+        unattributedInteractionEvidenceIds: [] });
       const route = routes.get(key);
       route.observationIds.push(row.evidenceId);
       route.controlsTruncated ||= parsed.truncated;
@@ -184,6 +186,7 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
     }
   }
   const ambiguousInteractions = [];
+  const unattributedInteractions = [];
   for (const row of boundedInteractions) {
     if (!EVIDENCE.test(row.evidenceId ?? '') || !row.evidenceId.startsWith('interaction_occurrence:')) {
       throw new Error('Invalid interaction ID');
@@ -214,12 +217,32 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
           record.resultUrl !== after.url || !['click', 'fill', 'press', 'select'].includes(record.action)) {
         throw new Error('receipt_mismatch');
       }
+      const selectorRef = /^ref:(e\d+(?:_\d+)?)$/.exec(record.selector ?? '')?.[1] ?? null;
+      if (record.targetRef !== undefined &&
+          (!/^e\d+(?:_\d+)?$/.test(record.targetRef) ||
+            (selectorRef && selectorRef !== record.targetRef))) {
+        throw new Error('receipt_target_mismatch');
+      }
+      // Old CSS receipts without a recorded live ref cannot be attributed.
+      const targetRef = record.targetRef ?? selectorRef;
+      const attemptedControlKey = targetRef ? before.refToKey.get(targetRef) ?? null : null;
+      const route = routes.get(before.key);
+      const lead = attemptedControlKey ? route?.controls.get(attemptedControlKey) : null;
+      if (lead) {
+        lead.attemptedReceiptEvidenceIds ??= [];
+        lead.attemptedReceiptEvidenceIds.push(row.evidenceId);
+        route.attributedAttemptCount++;
+      } else {
+        route.unattributedAttemptCount++;
+        route.unattributedInteractionEvidenceIds.push(row.evidenceId);
+        unattributedInteractions.push({ evidenceId: row.evidenceId, routeKey: before.key,
+          beforeEvidenceId: row.beforeEvidenceId, afterEvidenceId: row.afterEvidenceId,
+          reason: 'control_not_attributable_from_before_capture' });
+      }
       if (before.key === after.key) {
-        const ref = /^ref:(e\d+(?:_\d+)?)$/.exec(record.selector ?? '')?.[1];
         ambiguousInteractions.push({ evidenceId: row.evidenceId,
           beforeEvidenceId: row.beforeEvidenceId, afterEvidenceId: row.afterEvidenceId,
-          routeKey: before.key, action: record.action,
-          attemptedControlKey: ref ? before.refToKey.get(ref) ?? null : null,
+          routeKey: before.key, action: record.action, attemptedControlKey,
           snapshotChanged: before.snapshotSha256 !== after.snapshotSha256,
           effect: 'requires_review' });
       }
@@ -233,12 +256,19 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
     const cursorIndex = controlAfterKey ? allControls.findIndex((item) => item.key === controlAfterKey) : -1;
     const cursorValid = !controlAfterKey || cursorIndex >= 0;
     const start = cursorIndex < 0 ? 0 : cursorIndex + 1;
-    const controls = allControls.slice(start, start + maxControls);
+    const controls = allControls.slice(start, start + maxControls).map((item) => ({
+      ...item, attemptedReceiptCount: item.attemptedReceiptEvidenceIds?.length ?? 0,
+      attemptedReceiptEvidenceIds: (item.attemptedReceiptEvidenceIds ?? []).slice().sort(),
+    }));
     const controlsFingerprint = hash(JSON.stringify(allControls.map((item) =>
-      [item.key, [...item.evidenceIds].sort()])));
+      [item.key, [...item.evidenceIds].sort(),
+        [...(item.attemptedReceiptEvidenceIds ?? [])].sort()])));
     return {
       key: route.key, observationIds: route.observationIds.sort(),
       controls, controlCount: allControls.length, controlsFingerprint,
+      attributedAttemptCount: route.attributedAttemptCount,
+      unattributedAttemptCount: route.unattributedAttemptCount,
+      unattributedInteractionEvidenceIds: route.unattributedInteractionEvidenceIds.sort(),
       cursorValid, moreControlsAfter: allControls.length > start + controls.length,
       parsedControlsTruncated: route.controlsTruncated,
       controlsTruncated: route.controlsTruncated || start > 0 ||
@@ -246,12 +276,12 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
       capturesWithoutParsedControls: route.capturesWithoutParsedControls,
     };
   });
-  return { routes: routeRows, ambiguousInteractions, failures,
+  return { routes: routeRows, ambiguousInteractions, unattributedInteractions, failures,
     outOfWindowInteractions,
     observationsScanned: boundedObservations.length, observationsVerified: verified.size,
     interactionsScanned: boundedInteractions.length,
     scanTruncated: observations.length > maxObservations || interactions.length > maxInteractions,
     truncated: observations.length > maxObservations || interactions.length > maxInteractions ||
       routeRows.some((route) => route.controlsTruncated),
-    note: 'Controls are leads only; no action is classified as safe or proven exercised by this frontier.' };
+    note: 'Controls are leads; attributed receipts prove only an attempted action, not its effect or safety.' };
 }
