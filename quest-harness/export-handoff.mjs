@@ -15,7 +15,8 @@ const CONTROL_ROLES = new Set(['button', 'link', 'tab', 'menuitem', 'checkbox', 
 const MAX = { cases: 1000, observations: 2000, interactions: 2000,
   captures: 6000, artifacts: 6000, supports: 6000, claims: 3000,
   covers: 6000, definitions: 1000, graph: 6000, reviewDecisions: 3000,
-  networkArtifacts: 500, caseSplits: 1000 };
+  networkArtifacts: 500, caseSplits: 1000, caseContracts: 1000,
+  caseContractReviews: 1000 };
 const first = (rows) => Array.isArray(rows) ? rows[0] : rows;
 const idText = (value) => typeof value === 'string' ? value :
   value?.tb && value?.id !== undefined ? `${value.tb}:${value.id}` :
@@ -333,8 +334,56 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
       recordedAt: Number.isFinite(Date.parse(item.recorded_at)) ?
         new Date(item.recorded_at).toISOString() : null,
     })).sort((a, b) => a.id.localeCompare(b.id));
+  const caseContracts = checkedRows(rows.caseContracts ?? [], 'case contracts', MAX.caseContracts)
+    .map((item) => ({
+      id: id(item.id), application: id(item.application), scope: id(item.scope),
+      context: id(item.context), caseId: id(item.coverage_case),
+      sourceId: scrub(item.source_id, 160),
+      proposalSha256: SHA256.test(item.proposal_sha256 ?? '') ?
+        item.proposal_sha256 : null,
+      title: scrub(item.proposal?.title, 160),
+      boundary: scrub(item.proposal?.boundary, 300),
+      statePath: (item.proposal?.states ?? []).map((state) => ({
+        observationId: id(state.observationId), stateId: id(state.stateId),
+        claimId: id(state.claimId),
+      })),
+      actionPath: (item.proposal?.actions ?? []).map((action) => ({
+        interactionId: id(action.interactionId), actionId: id(action.actionId),
+        claimId: id(action.claimId),
+        beforeObservationId: id(action.beforeObservationId),
+        afterObservationId: id(action.afterObservationId),
+        actionKind: scrub(action.actionKind, 20),
+      })),
+      evidenceRefs: sortedIds(item.evidence_refs ?? []),
+      claimRefs: sortedIds(item.claim_refs ?? []),
+      proposedAt: Number.isFinite(Date.parse(item.proposed_at)) ?
+        new Date(item.proposed_at).toISOString() : null,
+    })).sort((a, b) => a.id.localeCompare(b.id));
+  const caseContractReviews = checkedRows(rows.caseContractReviews ?? [],
+    'case contract reviews', MAX.caseContractReviews).map((item) => ({
+      id: id(item.id), application: id(item.application), scope: id(item.scope),
+      context: id(item.context), caseId: id(item.coverage_case),
+      contractId: id(item.contract),
+      proposalSha256: SHA256.test(item.proposal_sha256 ?? '') ?
+        item.proposal_sha256 : null,
+      outcome: scrub(item.outcome, 40), reason: scrub(item.reason, 400),
+      evidenceRefs: sortedIds(item.evidence_refs ?? []),
+      claimRefs: sortedIds(item.claim_refs ?? []),
+      mapRecords: sortedIds(item.map_records ?? []),
+      verificationIssue: item.verification_issue ?
+        scrub(item.verification_issue, 80) : null,
+      reviewer: scrub(item.reviewer, 40),
+      recordedAt: Number.isFinite(Date.parse(item.recorded_at)) ?
+        new Date(item.recorded_at).toISOString() : null,
+    })).sort((a, b) => a.id.localeCompare(b.id));
   const caseById = new Map(cases.map((item) => [item.id, item]));
   const splitById = new Map(caseSplits.map((item) => [item.id, item]));
+  const contractById = new Map(caseContracts.map((item) => [item.id, item]));
+  const contractReviewById = new Map(caseContractReviews.map((item) => [item.id, item]));
+  const missingContractRecords = cases.filter((item) =>
+    item.contractRef && !contractById.has(item.contractRef)).map((item) => item.id);
+  const missingPriorReviewRecords = caseSplits.flatMap((item) => item.priorReviewRefs)
+    .filter((value) => !contractReviewById.has(value));
   const missingSplitRecords = cases.filter((item) =>
     item.status === 'superseded' && !splitById.has(item.supersededBy)).map((item) => item.id);
   const invalidSplitRecords = caseSplits.filter((split) => {
@@ -523,7 +572,7 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
       gaps: inventory.gaps, claimStanding: inventory.claimStanding,
       frontier: scopedFrontier, cases },
     definitions, graph, observations, interactions, captures, artifacts, claims,
-    reviewDecisions, caseSplits,
+    reviewDecisions, caseSplits, caseContracts, caseContractReviews,
     audit: {
       networkEvidence,
       linkedObservations: observations.filter((item) => item.linkedToCase).length,
@@ -535,11 +584,13 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
         .map((status) => [status, artifacts.filter((item) => item.status === status).length])),
       evidenceReferencesComplete: Object.values(evidenceReferences)
         .every((items) => items.length === 0) &&
-        missingSplitRecords.length === 0 && invalidSplitRecords.length === 0,
+        missingSplitRecords.length === 0 && invalidSplitRecords.length === 0 &&
+        missingContractRecords.length === 0 && missingPriorReviewRecords.length === 0,
       caseLineage: { splitCount: caseSplits.length,
         supersededParents: cases.filter((item) => item.status === 'superseded').length,
         derivedChildren: cases.filter((item) => item.derivedFrom).length,
-        missingSplitRecords, invalidSplitRecords },
+        missingSplitRecords, invalidSplitRecords,
+        missingContractRecords, missingPriorReviewRecords },
       evidenceReferences,
       independentReview: activeByReviewer || reviewDecisions.length ?
         'partial recorded claim review' : 'no recorded claim review',
@@ -575,9 +626,12 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
   const inventory = await inventoryReader({ ...config, applicationId: plan.applicationId,
     contextId: plan.contextId, scopeId: plan.scopeId, allowedOrigin: parsed.origin,
     evidenceRoot });
-  const [cases, caseSplits, observations, interactions, features, screens, states, actions] = await Promise.all([
+  const [cases, caseSplits, caseContracts, caseContractReviews,
+    observations, interactions, features, screens, states, actions] = await Promise.all([
     select(config, `SELECT id, source_id, area, label, context, status, observed_context, derived_from, superseded_by, contract_ref, evidence_refs, map_records, reviewer, reason, checked_at FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id`, 'cases', MAX.cases),
     select(config, `SELECT id, application, scope, context, parent, children, evidence_refs, assignments, parent_evidence_sha256, assignment_sha256, verified_artifact_sha256, request_sha256, prior_review_refs, reason, reviewer, recorded_at FROM quest_case_split WHERE application = ${application} AND scope = ${scope} ORDER BY id`, 'caseSplits', MAX.caseSplits),
+    select(config, `SELECT id, application, scope, context, coverage_case, source_id, proposal, proposal_sha256, evidence_refs, claim_refs, proposed_at FROM quest_case_contract WHERE application = ${application} AND scope = ${scope} ORDER BY id`, 'caseContracts', MAX.caseContracts),
+    select(config, `SELECT id, application, scope, context, coverage_case, contract, proposal_sha256, outcome, reason, evidence_refs, claim_refs, map_records, verification_issue, reviewer, recorded_at FROM quest_case_contract_review WHERE application = ${application} AND scope = ${scope} ORDER BY id`, 'caseContractReviews', MAX.caseContractReviews),
     select(config, `SELECT id, source_id, address_shown, observed_at FROM ui_observation WHERE context = ${context} ORDER BY observed_at`, 'observations', MAX.observations),
     select(config, `SELECT id, source_id, summary, before, after, observed_at FROM interaction_occurrence WHERE context = ${context} ORDER BY observed_at`, 'interactions', MAX.interactions),
     select(config, `SELECT id, slug, name, purpose FROM feature WHERE application = ${application}`, 'features', MAX.definitions),
@@ -619,7 +673,8 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
   }
   return assembleHandoff({ origin: parsed.origin, plan, inventory, evidenceRoot,
     networkArtifacts, networkTruncated, caidoConfigured: Boolean(operator.caido?.url && operator.caido?.patFile),
-    rows: { cases, caseSplits, observations: scopedObservations, interactions: scopedInteractions,
+    rows: { cases, caseSplits, caseContracts, caseContractReviews,
+      observations: scopedObservations, interactions: scopedInteractions,
       captures, artifacts, supports, claims, reviewDecisions,
       covers, features, screens, states, actions, instanceOf, hasScreen, offers, leadsTo } });
 }
