@@ -80,11 +80,16 @@ export async function readVerifiedControlPage({
     snapshotCutoff,
     pageToken: current, nextCursor,
     controlCount: route.controlCount, returned: route.controls.length,
+    attributedAttemptCount: route.attributedAttemptCount ?? 0,
+    unattributedAttemptCount: route.unattributedAttemptCount ?? 0,
+    unattributedInteractionEvidenceIds: (route.unattributedInteractionEvidenceIds ?? []).slice(0, 5),
     controls: route.controls.map((item) => ({
       key: item.key, role: item.role, label: item.label,
       disabled: item.disabled, riskHint: item.riskHint,
       evidenceIds: item.evidenceIds.slice(0, 3),
       captureSourceIds: (item.captureSourceIds ?? []).slice(0, 3),
+      attemptedReceiptCount: item.attemptedReceiptCount ?? 0,
+      attemptedReceiptEvidenceIds: (item.attemptedReceiptEvidenceIds ?? []).slice(0, 5),
     })),
     ambiguousActions: frontier.ambiguousInteractions
       .filter((item) => item.routeKey === routeKey).slice(0, 5)
@@ -104,6 +109,6 @@ export async function readVerifiedControlPage({
       sourceWindow: frontier.sourceWindow ?? null,
       outOfWindowInteractionCount: frontier.outOfWindowInteractions?.length ?? 0,
     },
-    note: 'Visible controls are leads. Receipt-linked actions are separate evidence; neither proves a safe or completed effect.',
+    note: 'Visible controls are leads. Attributed receipts prove an attempted action only; unattributed receipts require separate review. Neither proves a safe or completed effect.',
   };
 }
