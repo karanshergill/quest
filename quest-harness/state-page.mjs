@@ -151,7 +151,7 @@ export async function readRecordedStatePage(rawConfig, domain, requested = 'star
   const view = await snapshot(config, domain, cutoff, options);
   if (view.status !== 'recorded_states') return { ...view, restartCursor: 'start' };
   if (cursor.fingerprint && (cursor.fingerprint !== view.fingerprint ||
-      !view.states.some((state) => state.key === cursor.afterKey))) {
+      (cursor.afterKey && !view.states.some((state) => state.key === cursor.afterKey)))) {
     return { status: 'frontier_changed', domain, restartCursor: 'start',
       states: [], snapshotCutoff: cutoff,
       note: 'Recorded states changed inside the frozen source; restart this page.' };
