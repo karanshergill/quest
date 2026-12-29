@@ -435,8 +435,8 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     if (!captureByEvidence.has(item.in)) captureByEvidence.set(item.in, []);
     captureByEvidence.get(item.in).push(item);
   }
-  const knownEvidence = new Set([...observationIds, ...interactionIds]);
   const knownArtifacts = new Set(artifacts.map((item) => item.id));
+  const knownEvidence = new Set([...observationIds, ...interactionIds, ...knownArtifacts]);
   const evidenceReferences = {
     missingCaseEvidence: sortedIds(cases.flatMap((item) => item.evidenceRefs)
       .filter((value) => !knownEvidence.has(value))),
