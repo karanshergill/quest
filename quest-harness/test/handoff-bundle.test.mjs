@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createHandoffBundle, verifyHandoffBundle, traceBundleRecord,
-  bundleRecordIndex } from '../handoff-bundle.mjs';
+  bundleRecordIndex, bundleControlCoverage } from '../handoff-bundle.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const at = '2026-01-01T00:00:00.000Z';
@@ -51,13 +51,13 @@ function handoff(root, image, snapshot) {
   return { ...body, fingerprintSha256: sha(Buffer.from(JSON.stringify(body))) };
 }
 
-async function fixture() {
+async function fixture({ tree = null } = {}) {
   const temp = await mkdtemp(path.join(tmpdir(), 'quest-bundle-'));
   const root = path.join(temp, 'evidence');
   const job = path.join(root, 'job');
   await mkdir(job, { recursive: true, mode: 0o700 });
   const image = Buffer.from('synthetic screenshot bytes');
-  const snapshot = Buffer.from('button "Private person secret@example.com"\nlink "Next"\n');
+  const snapshot = Buffer.from(tree ?? 'button "Private person secret@example.com"\nlink "Next"\n');
   const imagePath = path.join(job, 'first.png');
   const snapshotPath = path.join(job, 'first.snapshot.txt');
   await writeFile(imagePath, image, { mode: 0o600 });
@@ -90,6 +90,10 @@ test('blind reviewer verifies exact captures, graph, boundaries, and uncertainty
     assert.deepEqual(Buffer.from(review.assets.get('artifact:tree').bytes, 'base64'), fx.snapshot);
     assert.deepEqual(review.manifest.roleOutlines[0].roles, { button: 1, link: 1 });
     assert.equal(bundleRecordIndex(review).claims[0].id, 'claim:presence');
+    assert.equal(bundleControlCoverage(review).controlCount, 2);
+    assert.equal(bundleControlCoverage(review).truncated, false);
+    assert.ok(bundleControlCoverage(review).controls.every((item) => item.status === 'seen_only'));
+    assert.doesNotMatch(JSON.stringify(bundleControlCoverage(review)), /Private person|secret@example/);
     const trace = traceBundleRecord(review, 'claim:presence');
     assert.equal(trace.evidence[0].captures[1].artifactId, 'artifact:tree');
     assert.equal(trace.status, 'candidate');
@@ -135,7 +139,10 @@ test('rejects foreign domain, changed bytes, unsafe path, and absent sidecar evi
     const made = await createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
       destination: fx.destination });
     assert.deepEqual(made.manifest.sidecarsUnavailable, ['ui_observation:first']);
-    assert.equal((await verifyHandoffBundle(fx.destination)).manifest.sidecarCount, 0);
+    const withoutSidecar = await verifyHandoffBundle(fx.destination);
+    assert.equal(withoutSidecar.manifest.sidecarCount, 0);
+    assert.equal(withoutSidecar.controlCoverage.truncated, true);
+    assert.equal(withoutSidecar.controlCoverage.omissions.skippedCaptureCount, 1);
   } finally { await rm(fx.temp, { recursive: true, force: true }); }
 });
 
@@ -174,4 +181,56 @@ test('offline case index and trace preserve split lineage', () => {
   assert.equal(index.contracts[0].reviewOutcome, 'inconclusive');
   assert.equal(trace.contracts[0].reviews[0].id,
     'quest_case_contract_review:review_fixture');
+});
+
+test('offline control index covers controls beyond preview and separates attempted from seen', async () => {
+  const tree = Array.from({ length: 30 }, (_, i) =>
+    '[e' + (i + 1) + '] button "Control ' + i + '"').join('\n');
+  const fx = await fixture({ tree });
+  try {
+    for (const [part, targetRef] of [['act', 'e17'], ['legacy', null]]) {
+      const body = { interactionId: part, beforeSourceId: 'first', status: 'performed',
+        url: 'https://fixture.example/home', resultUrl: 'https://fixture.example/home',
+        action: 'click', selector: '#control', ...(targetRef ? { targetRef } : {}) };
+      const bytes = Buffer.from(JSON.stringify(body));
+      const id = 'interaction_occurrence:' + part;
+      await writeFile(path.join(fx.root, 'job', part + '.interaction.json'), bytes);
+      fx.handoff.interactions.push({ id, sourceId: 'job/' + part,
+        before: 'ui_observation:first', after: 'ui_observation:first',
+        observedAt: at, linkedToCase: false });
+      fx.handoff.captures.push({ id: 'captured_in:' + part, in: id,
+        out: 'artifact:' + part, position: '1', content: { sha256: sha(bytes) } });
+      fx.handoff.artifacts.push({ id: 'artifact:' + part,
+        relativePath: 'job/' + part + '.interaction.json',
+        expectedSha256: sha(bytes), actualSha256: sha(bytes), status: 'verified' });
+    }
+    fx.handoff.audit.artifactStatus.verified = 4;
+    fx.handoff.audit.unlinkedInteractions = 2;
+    const { fingerprintSha256: ignored, ...body } = fx.handoff;
+    fx.handoff.fingerprintSha256 = sha(Buffer.from(JSON.stringify(body)));
+    await createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
+      destination: fx.destination });
+    await rm(fx.root, { recursive: true });
+    const review = await verifyHandoffBundle(fx.destination);
+    const coverage = bundleControlCoverage(review);
+    assert.equal(coverage.controlCount, 30);
+    assert.equal(coverage.routeCount, 1);
+    assert.equal(coverage.attributedAttemptCount, 1);
+    assert.equal(coverage.unattributedAttemptCount, 1);
+    assert.equal(coverage.truncated, false);
+    assert.equal(coverage.omissions.seenEvidenceIds, 0);
+    assert.equal(coverage.controls.filter((item) => item.status === 'attempt_receipt').length, 1);
+    assert.deepEqual(coverage.controls.find((item) => item.status === 'attempt_receipt')
+      .attemptedReceiptEvidenceIds, ['interaction_occurrence:act']);
+    assert.equal(coverage.controls.filter((item) => item.status === 'seen_only').length, 29);
+    assert.deepEqual(coverage.unattributedActions.map((item) => item.evidenceId),
+      ['interaction_occurrence:legacy']);
+    assert.equal(bundleRecordIndex(review).controlCoverage.controlCount, 30);
+    assert.doesNotMatch(JSON.stringify(coverage), /Control 16|#control/);
+    const changed = JSON.parse(gunzipSync(await readFile(fx.destination)).toString('utf8'));
+    changed.controlCoverage.controls[0].status = 'attempt_receipt';
+    const tampered = path.join(fx.temp, 'tampered-control.bundle.gz');
+    await writeFile(tampered, gzipSync(Buffer.from(JSON.stringify(changed))));
+    await assert.rejects(verifyHandoffBundle(tampered), /Offline control index disagrees/);
+  } finally { await rm(fx.temp, { recursive: true, force: true }); }
 });
