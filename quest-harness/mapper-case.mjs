@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { obj, str, arr } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { verifyScopedEndpointEvidence, endpointEvidenceGuards } from './case-endpoint-closure.mjs';
 
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
 const CASE_SOURCE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$/;
@@ -88,10 +89,15 @@ async function verifyDiscoveryRegistration(config, coverageCase) {
 /** Advance independent inventory only to observed_unmapped; never accept a claim. */
 export async function recordMapCaseProgress(rawConfig, rawInput) {
   const config = configFor(rawConfig);
-  const { caseSourceId, evidenceIds } = checkedInput(rawInput.caseSourceId, rawInput.evidenceIds);
+  let { caseSourceId, evidenceIds } = checkedInput(rawInput.caseSourceId, rawInput.evidenceIds);
   const delegated = config.caseIds.includes(caseSourceId);
   const discovery = !delegated && config.caseIds.length === 0 && config.scopeId.startsWith('disc_');
   if (!delegated && !discovery) throw new Error('Coverage case is outside this job queue');
+  // Close only endpoints already recorded by the performed interaction. This shared
+  // verifier checks receipt, capture manifests, digests, actor, and direct claim.
+  const endpointProof = evidenceIds.some((value) => value.startsWith('interaction_occurrence:')) ?
+    await verifyScopedEndpointEvidence(config, evidenceIds, { expectedJobId: config.jobId }) : null;
+  if (endpointProof) evidenceIds = endpointProof.newEvidenceIds;
   const application = ref('application', config.applicationId);
   const context = ref('observation_context', config.contextId);
   const scope = ref('mapping_scope', config.scopeId);
@@ -100,7 +106,7 @@ export async function recordMapCaseProgress(rawConfig, rawInput) {
   const jobSession = 'exploration_session:map_' + createHash('sha256')
     .update(config.applicationId + '/' + config.source + '/' + config.jobId).digest('hex').slice(0, 24);
   const [caseRows, contextRows, scopeRows, sessionRows, observationRows, interactionRows, captureRows, supportRows] = await sql(config, [
-    'SELECT id, application, scope, source_id, status, observed_context, evidence_refs, discovered_job_id, discovered_capture_source_id, discovered_capture_sha256 FROM coverage_case WHERE application = ' +
+    'SELECT id, application, scope, source_id, status, observed_context, evidence_refs, map_records, contract_ref, superseded_by, derived_from, discovered_job_id, discovered_capture_source_id, discovered_capture_sha256 FROM coverage_case WHERE application = ' +
       application + ' AND scope = ' + scope + ' AND source_id = ' + q(caseSourceId),
     'SELECT id, application FROM ' + context,
     'SELECT id, application FROM ' + scope,
@@ -121,8 +127,10 @@ export async function recordMapCaseProgress(rawConfig, rawInput) {
       session.source_id !== config.jobId || idText(session.context) !== context) {
     throw new Error('The mapping job has no matching exploration session');
   }
-  if (!['unvisited', 'observed_unmapped'].includes(coverageCase.status)) {
-    throw new Error('Coverage case has status ' + coverageCase.status + '; do not overwrite its review decision');
+  if (!['unvisited', 'observed_unmapped'].includes(coverageCase.status) ||
+      (coverageCase.map_records ?? []).length || coverageCase.contract_ref ||
+      coverageCase.superseded_by || coverageCase.derived_from) {
+    throw new Error('Coverage case has a review or split state; do not overwrite its decision');
   }
   if (coverageCase.observed_context && idText(coverageCase.observed_context) !== context) {
     throw new Error('Coverage case was observed in another context');
@@ -168,9 +176,24 @@ export async function recordMapCaseProgress(rawConfig, rawInput) {
     await sql(config, [
       'BEGIN',
       'UPDATE ONLY ' + application + ' SET turn += 1 RETURN NONE',
+      'LET $case = SELECT id, application, scope, source_id, status, observed_context, evidence_refs, map_records, contract_ref, superseded_by, derived_from FROM ' + caseId,
+      'IF $case.len() != 1 OR $case[0].application != ' + application +
+        ' OR $case[0].scope != ' + scope + ' OR $case[0].source_id != ' + q(caseSourceId) +
+        ' OR $case[0].status != ' + q(coverageCase.status) +
+        ' OR $case[0].observed_context != ' + (coverageCase.observed_context ? context : 'NONE') +
+        ' OR $case[0].map_records.len() != 0 OR $case[0].contract_ref != NONE' +
+        ' OR $case[0].superseded_by != NONE OR $case[0].derived_from != NONE' +
+        ' OR array::sort($case[0].evidence_refs) != [' + [...previousRefs].sort().join(',') + ']' +
+        ' { THROW "Case changed before mapper evidence write" }',
+      'LET $proposals = SELECT id FROM quest_case_contract WHERE coverage_case = ' + caseId,
+      'LET $reviews = SELECT id FROM quest_case_contract_review WHERE coverage_case = ' + caseId,
+      'LET $splits = SELECT id FROM quest_case_split WHERE parent = ' + caseId,
+      'IF $proposals.len() != 0 OR $reviews.len() != 0 OR $splits.len() != 0' +
+        ' { THROW "Case review or split changed before mapper evidence write" }',
+      ...(endpointProof ? endpointEvidenceGuards(endpointProof) : []),
       'UPDATE ONLY ' + caseId + " SET status = 'observed_unmapped', observed_context = " + context +
-        ', evidence_refs = array::distinct(array::concat(evidence_refs ?? [], [' + evidenceIds.join(',') +
-        '])), checked_at = time::now() WHERE status IN [\'unvisited\',\'observed_unmapped\'] AND (observed_context = NONE OR observed_context = ' + context + ')',
+        ", evidence_refs = array::distinct(array::concat(evidence_refs ?? [], [" + evidenceIds.join(',') +
+        "])), checked_at = time::now() WHERE status IN ['unvisited','observed_unmapped'] AND (observed_context = NONE OR observed_context = " + context + ')',
       'COMMIT',
     ].join(';\n') + ';');
   }
