@@ -10,7 +10,8 @@ import { recordMapPresence } from '../mapper-db.mjs';
 import { recordMapUiTransition } from '../mapper-transition.mjs';
 import { recordMapCaseProgress } from '../mapper-case.mjs';
 import { acceptObservedClaim } from '../mapper-review.mjs';
-import { proposeCaseContract, inspectCaseContract, acceptCaseContract } from '../case-contract.mjs';
+import { readCaseContractInputs, proposeCaseContract, inspectCaseContract,
+  acceptCaseContract } from '../case-contract.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -119,6 +120,12 @@ try {
   });
   await recordMapCaseProgress(config, { caseSourceId: 'fixture.flow',
     evidenceIds: [before.observation, transition.interaction, after.observation] });
+  const inputs = await readCaseContractInputs(config, 'fixture.flow');
+  assert.equal(inputs.proposalFeasible, true, JSON.stringify(inputs.blockers));
+  assert.deepEqual(inputs.suggestedOrder.observationIds,
+    [before.observation, after.observation]);
+  assert.deepEqual(inputs.suggestedOrder.interactionIds, [transition.interaction]);
+  assert.equal(inputs.states.every((state) => state.suggestedQuote), true);
   const proposal = await proposeCaseContract(config, { caseSourceId: 'fixture.flow',
     title: 'Open fixture detail',
     boundary: 'Observed a click from the fixture start view to the fixture detail view in this one recorded account context.',
