@@ -125,12 +125,16 @@ function checkedProposal(input) {
 /** Mapper proposes a typed contract only for a delegated, already observed case. */
 export async function proposeCaseContract(raw, input) {
   const config = configFor(raw);
-  if (!SOURCE.test(config.jobId ?? '') || !Array.isArray(config.caseIds) ||
-      !config.caseIds.includes(input.caseSourceId)) throw new Error('Case is outside mapper delegation');
+  const delegated = Array.isArray(config.caseIds) && config.caseIds.includes(input.caseSourceId);
+  const discoveredHere = Array.isArray(config.caseIds) && config.caseIds.length === 0 &&
+    config.scopeId.startsWith('disc_');
+  if (!SOURCE.test(config.jobId ?? '') || (!delegated && !discoveredHere)) {
+    throw new Error('Case is outside mapper delegation');
+  }
   const { proposal, evidenceRefs, claimRefs } = checkedProposal(input);
   const { app, scope, context } = scopeFor(config);
   const [cases, claims, supports, existing] = await sql(config, [
-    'SELECT id, application, scope, source_id, status, observed_context, evidence_refs, map_records, contract_ref FROM coverage_case WHERE application = ' +
+    'SELECT id, application, scope, source_id, status, observed_context, evidence_refs, map_records, contract_ref, discovered_job_id FROM coverage_case WHERE application = ' +
       app + ' AND scope = ' + scope + ' AND source_id = ' + q(input.caseSourceId) + ' LIMIT 2',
     'SELECT id, application, source, basis, standing, missing FROM claim WHERE id IN ' + recordList(claimRefs),
     'SELECT in, out FROM supported_by WHERE in IN ' + recordList(claimRefs),
@@ -143,6 +147,9 @@ export async function proposeCaseContract(raw, input) {
       (item.map_records ?? []).length || item.contract_ref ||
       !same((item.evidence_refs ?? []).map(id), evidenceRefs)) {
     throw new Error('Case is not an exact observed, unreconciled evidence set');
+  }
+  if (discoveredHere && item.discovered_job_id !== config.jobId) {
+    throw new Error('Discovery case was not registered by this mapping job');
   }
   if (claims.length !== claimRefs.length || claims.some((claim) =>
     id(claim.application) !== app || claim.source !== 'app_explorer' ||
