@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { renderMapReport, verifyHandoff } from './map-report.mjs';
+import { deriveOfflineControlCoverage } from './offline-control-coverage.mjs';
 
 const FORMAT = 'quest.black-box.review-bundle.v1';
 const SHA = /^[a-f0-9]{64}$/;
@@ -114,10 +115,11 @@ function guide(handoff, manifest) {
     `Verified capture sidecars: ${manifest.sidecarCount}`,
     `Capture sidecars unavailable: ${manifest.sidecarsUnavailable.length}`,
     '',
-    'The index, human report, graph relations, case statuses, claim standing, review decisions, open gaps, and exact capture files are inside this bundle.',
+    'The index, human report, graph relations, case statuses, claim standing, review decisions, open gaps, bounded full control index, and exact capture files are inside this bundle.',
     'Use `node handoff-bundle.mjs verify --bundle /private/review.bundle.gz` on a machine with this repository. It needs no browser or database.',
     'Use `node handoff-bundle.mjs report --bundle /private/review.bundle.gz` for the redacted map.',
     'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id claim:ID` to follow case or claim evidence to artifact IDs.',
+    'Use `node handoff-bundle.mjs controls --bundle /private/review.bundle.gz` for every indexed control, attempted receipt IDs and explicit omissions. The JSON has no control labels.'
     'Use `node handoff-bundle.mjs extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture` to inspect one raw file.',
     '',
     'The archive contains private screenshots, snapshots, and receipts. Keep it local with restricted file access. The role outline contains role counts only; it does not remove sensitive text from raw captures.',
@@ -211,10 +213,19 @@ export async function createHandoffBundle({ handoff, evidenceRoot, destination, 
     add(asset(`network:${item.artifactId}`, 'network-metadata', item.relativePath, bytes, item.sha256));
   }
   const report = renderMapReport(handoff);
+  const controlCoverage = deriveOfflineControlCoverage(handoff,
+    new Map(assets.map((item) => [item.id, item])));
   const manifest = {
     format: FORMAT, domain: handoff.domain, origin: handoff.origin,
     scope: handoff.scope, context: handoff.context, handoffFingerprintSha256: handoff.fingerprintSha256,
-    reportSha256: digest(Buffer.from(report)), artifactCount: index.size,
+    reportSha256: digest(Buffer.from(report)),
+    controlCoverageSha256: digest(Buffer.from(JSON.stringify(controlCoverage))),
+    controlCoverageSummary: { routeCount: controlCoverage.routeCount,
+      controlCount: controlCoverage.controlCount,
+      attributedAttemptCount: controlCoverage.attributedAttemptCount,
+      unattributedAttemptCount: controlCoverage.unattributedAttemptCount,
+      truncated: controlCoverage.truncated, omissions: controlCoverage.omissions },
+    artifactCount: index.size,
     captureLinksWithoutDigest: (handoff.captures ?? []).filter((edge) => !edge.content).length,
     sidecarCount, sidecarsUnavailable, roleOutlines,
     evidenceBoundary: handoff.boundary,
@@ -224,7 +235,7 @@ export async function createHandoffBundle({ handoff, evidenceRoot, destination, 
       ({ id, kind, relativePath, sha256, byteLength })),
   };
   const reviewGuide = guide(handoff, manifest);
-  const envelope = { format: FORMAT, manifest, handoff, report, reviewGuide, assets };
+  const envelope = { format: FORMAT, manifest, handoff, report, controlCoverage, reviewGuide, assets };
   const json = Buffer.from(JSON.stringify(envelope));
   if (json.length > MAX_JSON) fail('Review bundle exceeds its JSON size limit');
   const compressed = gzipSync(json, { level: 6 });
@@ -351,8 +362,17 @@ export async function verifyHandoffBundle(filename) {
     if (item.kind === 'capture-sidecar') continue;
     if (item.kind !== 'network-metadata' || !networkIds.has(item.id)) fail('Unscoped bundled asset');
   }
+  const controlCoverage = deriveOfflineControlCoverage(handoff, assetsById);
+  if (JSON.stringify(envelope.controlCoverage) !== JSON.stringify(controlCoverage) ||
+      manifest.controlCoverageSha256 !== digest(Buffer.from(JSON.stringify(controlCoverage))) ||
+      JSON.stringify(manifest.controlCoverageSummary) !== JSON.stringify({
+        routeCount: controlCoverage.routeCount, controlCount: controlCoverage.controlCount,
+        attributedAttemptCount: controlCoverage.attributedAttemptCount,
+        unattributedAttemptCount: controlCoverage.unattributedAttemptCount,
+        truncated: controlCoverage.truncated, omissions: controlCoverage.omissions,
+      })) fail('Offline control index disagrees with verified captures');
   if (envelope.reviewGuide !== guide(handoff, manifest)) fail('Review guide mismatch');
-  return { manifest, handoff, report, assets: assetsById };
+  return { manifest, handoff, report, controlCoverage, assets: assetsById };
 }
 
 /** Safe ID-level path from a case or claim to exact capture files. */
@@ -414,6 +434,13 @@ export function traceBundleRecord(review, recordId) {
     completeness: 'not asserted' };
 }
 
+export function bundleControlCoverage(review) {
+  if (review.controlCoverage?.format !== 'quest.offline-control-coverage.v1') {
+    fail('Verified offline control index is required');
+  }
+  return review.controlCoverage;
+}
+
 export function bundleRecordIndex(review) {
   const data = review.handoff;
   return { domain: data.domain, scope: data.scope,
@@ -428,6 +455,14 @@ export function bundleRecordIndex(review) {
       ({ id: item.id, caseId: item.caseId, evidenceCount: item.evidenceRefs?.length ?? 0,
         reviewOutcome: (data.caseContractReviews ?? []).find((decision) =>
           decision.contractId === item.id)?.outcome ?? 'pending' })),
+    controlCoverage: review.controlCoverage ? {
+      routeCount: review.controlCoverage.routeCount,
+      controlCount: review.controlCoverage.controlCount,
+      attributedAttemptCount: review.controlCoverage.attributedAttemptCount,
+      unattributedAttemptCount: review.controlCoverage.unattributedAttemptCount,
+      truncated: review.controlCoverage.truncated,
+      omissions: review.controlCoverage.omissions,
+    } : null,
     completeness: 'not asserted' };
 }
 
@@ -452,16 +487,19 @@ async function main() {
     process.stdout.write(JSON.stringify({ destination: result.destination, bytes: result.bytes,
       artifactCount: result.manifest.artifactCount, sidecarCount: result.manifest.sidecarCount,
       fingerprintSha256: result.manifest.handoffFingerprintSha256 }) + '\n');
-  } else if (command === 'verify' || command === 'report' || command === 'index') {
+  } else if (command === 'verify' || command === 'report' || command === 'index' || command === 'controls') {
     const args = argsOf(argv, ['--bundle']);
     const result = await verifyHandoffBundle(args['--bundle']);
     if (command === 'report') process.stdout.write(result.report);
     else if (command === 'index') process.stdout.write(JSON.stringify(bundleRecordIndex(result), null, 2) + '\n');
+    else if (command === 'controls') process.stdout.write(JSON.stringify(bundleControlCoverage(result), null, 2) + '\n');
     else process.stdout.write(JSON.stringify({ domain: result.manifest.domain,
       scope: result.manifest.scope, artifactCount: result.manifest.artifactCount,
       sidecarCount: result.manifest.sidecarCount,
       captureLinksWithoutDigest: result.manifest.captureLinksWithoutDigest,
       sidecarsUnavailable: result.manifest.sidecarsUnavailable.length,
+      controlCount: result.manifest.controlCoverageSummary.controlCount,
+      controlIndexTruncated: result.manifest.controlCoverageSummary.truncated,
       handoffFingerprintSha256: result.manifest.handoffFingerprintSha256,
       completeness: result.manifest.completeness }) + '\n');
   } else if (command === 'trace') {
@@ -480,7 +518,7 @@ async function main() {
     finally { await file.close(); }
     process.stdout.write(JSON.stringify({ destination: target, sha256: item.sha256 }) + '\n');
   } else {
-    fail('Usage: node handoff-bundle.mjs create --domain exact.example --handoff /private/handoff.json --evidence-root /private/evidence --out /private/review.bundle.gz | verify|report|index --bundle /private/review.bundle.gz | trace --bundle /private/review.bundle.gz --id claim:ID | extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture');
+    fail('Usage: node handoff-bundle.mjs create --domain exact.example --handoff /private/handoff.json --evidence-root /private/evidence --out /private/review.bundle.gz | verify|report|index|controls --bundle /private/review.bundle.gz | trace --bundle /private/review.bundle.gz --id claim:ID | extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture');
   }
 }
 
