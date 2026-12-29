@@ -57,7 +57,15 @@ that lack a specific case, or bounded caseIds to revisit existing cases. Always 
 focusKeys, even when empty. Do not invent a path, control, account, or case from a
 domain name or from an old checklist. After each mapper report, inspect_mapping_scope
 again and compare case status, evidence count, claim standing, distinct state coverage,
-and unlinked evidence. Inspect the verified control frontier and ambiguous same-route
+and unlinked evidence. Check checkMap.problems for bounded rule and record IDs. For a
+problem with focusKeys derived from scoped observations, choose an observed key and
+delegate a fresh mapper revisit to collect direct support; ask the mapper to inspect
+the exact existing definition and the missing value before proposing a new narrow
+claim. A problem without a verified focus key is a blocker to explain, not a route
+to invent. Do not repair a database value by inference or accept a claim yourself.
+Reinspect the integrity result after a changed slice and avoid repeating a no-progress
+repair. Diagnostic prose and semantic labels are intentionally absent from this read.
+Inspect the verified control frontier and ambiguous same-route
 actions too: route/tab case coverage does not exhaust the controls visible on a page.
 Choose focusKeys from observed states with unresolved control leads or ambiguous
 actions. These are leads, not proof of safe action or completed effect. When a route
