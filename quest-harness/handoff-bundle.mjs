@@ -381,6 +381,8 @@ export function traceBundleRecord(review, recordId) {
       before: interaction?.before ?? null, after: interaction?.after ?? null,
       captures: captureRefs(id), endpoints };
   });
+  const split = caseItem ? (data.caseSplits ?? []).find((item) =>
+    item.id === caseItem.supersededBy || item.children?.includes(caseItem.id)) : null;
   const linkedClaims = caseItem ? (data.claims ?? [])
     .filter((item) => item.evidenceRefs?.some((id) => evidenceRefs.includes(id)))
     .map((item) => ({ id: item.id, standing: item.standing, evidenceRefs: item.evidenceRefs })) : [];
@@ -389,6 +391,12 @@ export function traceBundleRecord(review, recordId) {
     status: caseItem?.status ?? claim.standing,
     evidence, linkedClaims, covers: claim?.covers ?? [],
     mapRecords: caseItem?.mapRecords ?? [],
+    lineage: caseItem ? { sourceId: caseItem.sourceId,
+      derivedFrom: caseItem.derivedFrom ?? null,
+      supersededBy: caseItem.supersededBy ?? null,
+      contractRef: caseItem.contractRef ?? null,
+      split: split ? { id: split.id, parent: split.parent,
+        children: split.children, assignmentSha256: split.assignmentSha256 } : null } : null,
     boundaries: data.boundary,
     completeness: 'not asserted' };
 }
@@ -397,7 +405,10 @@ export function bundleRecordIndex(review) {
   const data = review.handoff;
   return { domain: data.domain, scope: data.scope,
     cases: (data.inventory?.cases ?? []).map((item) =>
-      ({ id: item.id, status: item.status, evidenceCount: item.evidenceRefs?.length ?? 0 })),
+      ({ id: item.id, sourceId: item.sourceId, status: item.status,
+        derivedFrom: item.derivedFrom ?? null,
+        supersededBy: item.supersededBy ?? null,
+        evidenceCount: item.evidenceRefs?.length ?? 0 })),
     claims: (data.claims ?? []).map((item) =>
       ({ id: item.id, standing: item.standing, evidenceCount: item.evidenceRefs?.length ?? 0 })),
     completeness: 'not asserted' };
