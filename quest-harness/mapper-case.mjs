@@ -183,7 +183,7 @@ export async function recordMapCaseProgress(rawConfig, rawInput) {
         ' OR $case[0].observed_context != ' + (coverageCase.observed_context ? context : 'NONE') +
         ' OR $case[0].map_records.len() != 0 OR $case[0].contract_ref != NONE' +
         ' OR $case[0].superseded_by != NONE OR $case[0].derived_from != NONE' +
-        ' OR array::sort($case[0].evidence_refs) != [' + [...previousRefs].sort().join(',') + ']' +
+        ' OR $case[0].evidence_refs != [' + previousRefs.join(',') + ']' +
         ' { THROW "Case changed before mapper evidence write" }',
       'LET $proposals = SELECT id FROM quest_case_contract WHERE coverage_case = ' + caseId,
       'LET $reviews = SELECT id FROM quest_case_contract_review WHERE coverage_case = ' + caseId,
