@@ -254,7 +254,7 @@ async function existingRecords(config, refs, args) {
     `SELECT id, application FROM ${refs.context}`,
     `SELECT id, application FROM ${refs.scope}`,
     `SELECT id, application FROM ${refs.screen}`,
-    `SELECT id, parent, slug FROM ui_state WHERE parent = ${refs.screen} AND slug = ${quoted(args.stateSlug)}`,
+    `SELECT id, parent, slug, recognition_note FROM ui_state WHERE parent = ${refs.screen} AND slug = ${quoted(args.stateSlug)}`,
     `SELECT id, source_id, context, address_shown, observed_at FROM ${refs.observation}`,
     `SELECT id, reference, sha256 FROM ${refs.screenshot}`,
     `SELECT id, reference, sha256 FROM ${refs.snapshot}`,
@@ -298,11 +298,12 @@ async function existingRecords(config, refs, args) {
       }
     }
   }
-  return { stateId: state ? idText(state.id) : refs.newState, stateExists: Boolean(state) };
+  return { stateId: state ? idText(state.id) : refs.newState, stateExists: Boolean(state),
+    fixedNoteMatches: Boolean(state && state.recognition_note === RECOGNITION_NOTE) };
 }
 
 /** The SQL is built only from validated IDs and quoted captured metadata. */
-export function buildPresenceSql(config, args, refs, stateExists) {
+export function buildPresenceSql(config, args, refs, stateExists, fixedNoteMatches = false) {
   const artifact = (kind, filename, sha256) => {
     const id = refs[kind];
     return `INSERT IGNORE INTO artifact { id: ${id}, application: ${refs.application}, source: ${quoted(config.source)}, artifact_type: "interface recording", name: ${quoted(`${args.stateName} ${kind}`)}, reference: ${quoted(filename)}, sha256: ${quoted(sha256)}, created_at: d${quoted(args.capturedAt)}, availability: "available" };`;
@@ -319,12 +320,16 @@ export function buildPresenceSql(config, args, refs, stateExists) {
     `UPDATE ONLY ${refs.screenshot} SET sha256 = ${quoted(args.screenshotSha256)} WHERE sha256 = NONE RETURN NONE;`,
     `UPDATE ONLY ${refs.snapshot} SET sha256 = ${quoted(args.snapshotSha256)} WHERE sha256 = NONE RETURN NONE;`,
     state,
+    // Only claim the existing note if its recorded value still matches the fixed
+    // mapper note at commit time. A modified note needs independent support.
+    stateExists && fixedNoteMatches ? `LET $sameNote = SELECT id FROM ${refs.state} WHERE recognition_note = ${quoted(RECOGNITION_NOTE)};` : "",
+    stateExists && fixedNoteMatches ? `IF $sameNote.len() != 1 { THROW "Existing state recognition note changed before capture" };` : "",
     `INSERT IGNORE INTO ui_observation { id: ${refs.observation}, context: ${refs.context}, source: ${quoted(config.source)}, source_id: ${quoted(refs.dbSourceId)}, session: ${refs.session}, title: ${quoted(args.title)}, address_shown: ${quoted(args.url)}, observed_at: d${quoted(args.capturedAt)} };`,
     `INSERT RELATION IGNORE INTO captured_in { id: captured_in:map_${refs.short}_screenshot, in: ${refs.observation}, out: ${refs.screenshot}, position: "screenshot" };`,
     `INSERT RELATION IGNORE INTO captured_in { id: captured_in:map_${refs.short}_snapshot, in: ${refs.observation}, out: ${refs.snapshot}, position: "accessibility snapshot" };`,
     `INSERT RELATION IGNORE INTO instance_of { id: ${refs.instance}, in: ${refs.observation}, out: ${refs.state}, matched_by: "Candidate classification from captured interface" };`,
     `INSERT IGNORE INTO claim { id: ${refs.claim}, application: ${refs.application}, basis: "observed", source: ${quoted(config.source)}, author: ${quoted(config.author)} };`,
-    `INSERT RELATION IGNORE INTO covers { id: covers:map_${refs.short}_state, in: ${refs.claim}, out: ${refs.state}, values: ${stateExists ? '["existence"]' : '["existence", "recognition_note"]'} };`,
+    `INSERT RELATION IGNORE INTO covers { id: covers:map_${refs.short}_state, in: ${refs.claim}, out: ${refs.state}, values: ${stateExists && !fixedNoteMatches ? '["existence"]' : '["existence", "recognition_note"]'} };`,
     `INSERT RELATION IGNORE INTO covers { id: covers:map_${refs.short}_classification, in: ${refs.claim}, out: ${refs.instance}, values: ["existence"] };`,
     `INSERT RELATION IGNORE INTO supported_by { id: supported_by:map_${refs.short}, in: ${refs.claim}, out: ${refs.observation}, added_by: ${quoted(config.author)} };`,
     "COMMIT;",
@@ -360,7 +365,7 @@ export async function recordMapPresence(rawConfig, rawArgs) {
   };
   const prior = await existingRecords(config, refs, args);
   refs.state = prior.stateId;
-  const batch = buildPresenceSql(config, args, refs, prior.stateExists);
+  const batch = buildPresenceSql(config, args, refs, prior.stateExists, prior.fixedNoteMatches);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await sql(config, batch);
