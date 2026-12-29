@@ -243,6 +243,20 @@ export async function verifyScopedEndpointEvidence(rawConfig, oldEvidenceIds, { 
     'SELECT id, application, source, availability, reference, sha256 FROM artifact WHERE id IN ' +
       list(artifactIds) + ' LIMIT ' + (MAX_CAPTURE + 1) + ';');
   if (artifacts.length !== artifactIds.length) throw new Error('Captured artifact records are missing');
+  const missingDigests = artifacts.filter((row) => !SHA.test(row.sha256 ?? ''));
+  if (missingDigests.length) {
+    const positions = missingDigests.flatMap((row) => captures
+      .filter((edge) => id(edge.out) === id(row.id)).map((edge) =>
+        Number(edge.position) === 1 ? 'receipt' :
+          edge.position === 'screenshot' ? 'screenshot' :
+            edge.position === 'accessibility snapshot' ? 'snapshot' : 'other'));
+    const kind = ['receipt', 'screenshot', 'snapshot', 'other']
+      .find((value) => positions.includes(value));
+    const format = missingDigests.some((row) => row.sha256 != null) ? 'invalid' : 'missing';
+    throw Object.assign(new Error('Unverified artifact metadata'), {
+      endpointCode: 'artifact_digest_' + format + '_' + kind,
+    });
+  }
   const root = await realpath(config.evidenceRoot);
   const byArtifact = new Map();
   let total = 0;
@@ -368,6 +382,8 @@ export function endpointBlockerCode(error) {
   if (['artifact_id_invalid', 'artifact_source_mismatch', 'artifact_unavailable',
     'artifact_digest_metadata_invalid', 'artifact_reference_not_absolute']
     .includes(error?.endpointCode)) return error.endpointCode;
+  if (/^artifact_digest_(?:missing|invalid)_(?:receipt|screenshot|snapshot|other)$/
+    .test(error?.endpointCode ?? '')) return error.endpointCode;
   if (['ENOENT', 'EACCES', 'ENOTDIR'].includes(error?.code)) return 'local_evidence_unavailable';
   const codes = new Map([
     ['Evidence lacks a bounded mapper job/source ID', 'source_id_invalid'],
