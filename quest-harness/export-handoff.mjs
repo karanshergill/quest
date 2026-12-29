@@ -298,6 +298,9 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     id: id(item.id), sourceId: scrub(item.source_id, 160), area: scrub(item.area, 100),
     label: scrub(item.label), context: scrub(item.context, 100), status: scrub(item.status, 40),
     observedContext: item.observed_context ? id(item.observed_context) : null,
+    derivedFrom: item.derived_from ? id(item.derived_from) : null,
+    supersededBy: item.superseded_by ? id(item.superseded_by) : null,
+    contractRef: item.contract_ref ? id(item.contract_ref) : null,
     evidenceRefs: sortedIds(item.evidence_refs ?? []),
     mapRecords: sortedIds(item.map_records ?? []),
     reviewer: item.reviewer ? scrub(item.reviewer, 60) : null,
@@ -433,7 +436,9 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
   const scopedFrontier = { ...inventory.frontier,
     controls: exportControlFrontier(inventory.frontier?.controls) };
   const reviewedCases = cases.filter((item) =>
-    item.status === 'reconciled' && item.reviewer === 'quest-case-reviewer');
+    item.status === 'reconciled' && item.reviewer === 'quest-case-reviewer' && !item.contractRef);
+  const contractReviewedCases = cases.filter((item) =>
+    item.status === 'reconciled' && item.reviewer === 'quest-case-reviewer' && item.contractRef);
   const caseRevalidation = reviewedCases.filter((item) => {
     if (item.evidenceRefs.length !== 1 ||
         !item.evidenceRefs[0].startsWith('ui_observation:') ||
@@ -463,7 +468,8 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
     boundary: { identity: 'unknown unless independently verified',
       otherRoles: 'not observed in this context', proxyContracts: 'metadata leads only',
       completeness: 'not asserted', definitions: 'scoped evidence or case linked only' },
-    inventory: { total: cases.length, counts: inventory.counts,
+    inventory: { total: inventory.total ?? cases.filter((item) => item.status !== 'superseded').length,
+      recordsTotal: cases.length, counts: inventory.counts,
       coverage: inventory.coverage, checkMap: inventory.checkMap,
       gaps: inventory.gaps, claimStanding: inventory.claimStanding,
       frontier: scopedFrontier, cases },
@@ -485,6 +491,7 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
         'partial recorded claim review' : 'no recorded claim review',
       caseReconciliation: {
         narrowPresenceReviewed: reviewedCases.length,
+        multiEvidenceContractReviewed: contractReviewedCases.length,
         needsRevalidation: caseRevalidation,
         contract: 'only exact accepted one-observation state presence; no route or workflow completeness',
       },
@@ -515,7 +522,7 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
     contextId: plan.contextId, scopeId: plan.scopeId, allowedOrigin: parsed.origin,
     evidenceRoot });
   const [cases, observations, interactions, features, screens, states, actions] = await Promise.all([
-    select(config, `SELECT id, source_id, area, label, context, status, observed_context, evidence_refs, map_records, reviewer, reason, checked_at FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id`, 'cases', MAX.cases),
+    select(config, `SELECT id, source_id, area, label, context, status, observed_context, derived_from, superseded_by, contract_ref, evidence_refs, map_records, reviewer, reason, checked_at FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id`, 'cases', MAX.cases),
     select(config, `SELECT id, source_id, address_shown, observed_at FROM ui_observation WHERE context = ${context} ORDER BY observed_at`, 'observations', MAX.observations),
     select(config, `SELECT id, source_id, summary, before, after, observed_at FROM interaction_occurrence WHERE context = ${context} ORDER BY observed_at`, 'interactions', MAX.interactions),
     select(config, `SELECT id, slug, name, purpose FROM feature WHERE application = ${application}`, 'features', MAX.definitions),
