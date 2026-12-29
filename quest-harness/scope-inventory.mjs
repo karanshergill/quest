@@ -79,7 +79,7 @@ function emptyFrontier() {
 }
 
 /** A bounded route key contains no URL host, arbitrary query, fragment, or free text. */
-function routeState(address, allowedOrigin) {
+export function routeState(address, allowedOrigin) {
   let url;
   try { url = new URL(address); } catch { return null; }
   if (!['http:', 'https:'].includes(url.protocol) || (allowedOrigin && url.origin !== allowedOrigin)) return null;
