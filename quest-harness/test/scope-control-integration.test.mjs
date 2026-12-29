@@ -46,7 +46,8 @@ test('scoped control join reads Surreal string receipt position and verifies sam
           reference, sha256: digest, availability: 'available' });
         links.push({ in: observationId, out: id, position });
       }
-      observations.push({ id: observationId, source_id: jobId + '/' + part,
+      observations.push({ id: observationId, context: 'observation_context:fixture',
+        source_id: jobId + '/' + part,
         address_shown: url, observed_at: at });
     }
     const receipt = Buffer.from(JSON.stringify({ status: 'performed', action: 'click',
@@ -64,9 +65,14 @@ test('scoped control join reads Surreal string receipt position and verifies sam
       observed_at: '2026-12-29T12:00:01.000Z' }];
     const config = { url: new URL('http://127.0.0.1:8000'), namespace: 'quest',
       database: 'fixture', username: 'root', password: 'fixture',
-      applicationId: 'fixture', allowedOrigin: origin, evidenceRoot: root,
+      applicationId: 'fixture', contextId: 'fixture', allowedOrigin: origin, evidenceRoot: root,
       fetchImpl: async (_endpoint, request) => {
-        const result = request.body.includes('FROM captured_in') ? links : artifacts;
+        const ids = new Set((request.body.match(/ IN \[([^\]]*)\]/)?.[1] ?? '').split(','));
+        const result = request.body.includes('FROM ui_observation') ?
+          observations.filter((row) => ids.has(row.id)) :
+          request.body.includes('FROM captured_in') ?
+            links.filter((row) => ids.has(row.in)) :
+            artifacts.filter((row) => ids.has(row.id));
         return { ok: true, json: async () => [{ status: 'OK', result }] };
       } };
     const result = await readControlLeads(config, observations, interactions);
@@ -83,8 +89,7 @@ test('scoped control join reads Surreal string receipt position and verifies sam
     assert.equal(result.sourceTruncated, false);
     assert.equal(result.outOfWindowInteractionCount, 0);
 
-    // Older endpoints remain known to the scoped read but fall outside the
-    // bounded 160-capture verification window as newer captures accrue.
+    // A later capture must not evict an older receipt endpoint from verification.
     const afterLinks = links.filter((item) => item.in === observations[1].id);
     const screenshot = artifacts.find((item) => item.id === 'artifact:after_image');
     const snapshot = artifacts.find((item) => item.id === 'artifact:after_tree');
@@ -96,19 +101,19 @@ test('scoped control join reads Surreal string receipt position and verifies sam
         snapshotPath: snapshot.reference, screenshotSha256: screenshot.sha256,
         snapshotSha256: snapshot.sha256,
       }));
-      observations.push({ id, source_id: jobId + '/' + part,
+      observations.push({ id, context: 'observation_context:fixture',
+        source_id: jobId + '/' + part,
         address_shown: url,
         observed_at: new Date(Date.parse('2026-12-29T12:01:00.000Z') + index * 1000).toISOString() });
       links.push(...afterLinks.map((item) => ({ ...item, in: id })));
     }
-    const windowed = await readControlLeads(config, observations, interactions);
-    assert.equal(windowed.observationsScanned, 160);
-    assert.equal(windowed.observationsVerified, 160);
-    assert.equal(windowed.sourceTruncated, true);
-    assert.equal(windowed.sourceWindow.observationsOmittedAtLeast, 1);
-    assert.equal(windowed.outOfWindowInteractionCount, 1);
-    assert.deepEqual(windowed.outOfWindowInteractions.sample[0].endpointEvidenceIds,
-      [observations[0].id]);
+    const windowed = await readControlLeads(config, observations.slice(1), interactions);
+    assert.equal(windowed.observationsScanned, 161);
+    assert.equal(windowed.observationsVerified, 161);
+    assert.equal(windowed.sourceTruncated, false);
+    assert.equal(windowed.sourceWindow.observationsOmittedAtLeast, 0);
+    assert.equal(windowed.outOfWindowInteractionCount, 0);
+    assert.equal(windowed.ambiguousInteractionCount, 1);
     assert.equal(windowed.failures.count, 0);
   } finally {
     await rm(root, { recursive: true, force: true });
