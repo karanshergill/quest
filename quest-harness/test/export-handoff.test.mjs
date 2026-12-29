@@ -89,14 +89,42 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
       ],
       parent_evidence_sha256: sha('parent'), assignment_sha256: sha('assignment'),
       verified_artifact_sha256: sha('verified'), request_sha256: sha('request'),
-      prior_review_refs: [], reason: 'Verified partition of observed route and action.',
+      prior_review_refs: ['quest_case_contract_review:review_fixture'],
+      reason: 'Verified partition of observed route and action.',
       reviewer: 'quest-split-reviewer', recorded_at: '2026-12-29T12:01:00Z' }];
+    splitRows.caseContracts = [{ id: 'quest_case_contract:contract_fixture',
+      application: 'application:fixture', scope: 'mapping_scope:disc_fixture',
+      context: 'observation_context:disc_fixture',
+      coverage_case: 'coverage_case:disc_entry', source_id: 'entry',
+      proposal: { title: 'State for secret@example.com',
+        boundary: 'Only the visible state in this captured context.',
+        states: [{ observationId: 'ui_observation:map_first',
+          stateId: 'ui_state:map_first', claimId: 'claim:map_presence' }],
+        actions: [] }, proposal_sha256: sha('proposal'),
+      evidence_refs: ['ui_observation:map_first'],
+      claim_refs: ['claim:map_presence'], proposed_at: '2026-12-29T12:00:00Z' }];
+    splitRows.caseContractReviews = [{
+      id: 'quest_case_contract_review:review_fixture',
+      application: 'application:fixture', scope: 'mapping_scope:disc_fixture',
+      context: 'observation_context:disc_fixture',
+      coverage_case: 'coverage_case:disc_entry',
+      contract: 'quest_case_contract:contract_fixture',
+      proposal_sha256: sha('proposal'), outcome: 'inconclusive',
+      reason: 'Private secret@example.com needs a narrower case.',
+      evidence_refs: ['ui_observation:map_first'],
+      claim_refs: ['claim:map_presence'], map_records: [],
+      verification_issue: 'overbroad_case', reviewer: 'quest-case-reviewer',
+      recorded_at: '2026-12-29T12:00:30Z' }];
     const splitExport = await assembleHandoff({ ...data, rows: splitRows,
       inventory: { ...inventory, total: 2,
         counts: { observed_unmapped: 2, superseded: 1 } } });
     assert.equal(splitExport.inventory.total, 2);
     assert.equal(splitExport.inventory.recordsTotal, 3);
     assert.equal(splitExport.audit.caseLineage.splitCount, 1);
+    assert.equal(splitExport.caseContracts[0].title, 'State for [email]');
+    assert.equal(splitExport.caseContractReviews[0].reason,
+      'Private [email] needs a narrower case.');
+    assert.deepEqual(splitExport.audit.caseLineage.missingPriorReviewRecords, []);
     assert.deepEqual(splitExport.audit.caseLineage.invalidSplitRecords, []);
     assert.deepEqual(splitExport.audit.caseLineage.missingSplitRecords, []);
     assert.equal(splitExport.inventory.cases.find((item) =>
