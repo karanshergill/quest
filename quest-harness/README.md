@@ -98,21 +98,24 @@ may be duplicates of a state or action later linked by another job; the
 coordinator must explain those residuals rather than silently treating them
 as mapped or indefinitely recapturing them.
 
-The read-only control frontier uses up to 160 recent scoped observations and
-interactions, verifies artifact bytes against stored SHA-256 and same-job
-manifests/receipts, then lists visible control roles and ambiguous actions on
-the same route. The coordinator passes a bounded sample to mapper children as
-leads for fresh live inspection. A listed control has not necessarily been
-exercised and its risk hint is not permission to perform an action. The live
-inventory reports its 160-capture window in `sourceWindow` and
-`sourceTruncated`. Receipt endpoints that exist in the scoped read but fall
-outside this verification window appear in `outOfWindowInteractions`, separate
-from genuine artifact or endpoint verification failures. The list of
-`unrepresentedObservedStates` identifies observed routes absent from verified
-control leads; it is a coverage gap, not evidence that those routes have no
-controls. `newerEvidenceDeferred` is null on the live inventory and applies
-to frozen cursor pages. Route coverage and control leads are reported
-separately from accepted claims.
+The read-only control frontier scans scoped observations and interactions in
+keyset pages, verifies artifact bytes against SHA-256 and same-job manifests,
+and closes receipt endpoints across pages. It has an explicit 4,096-record
+segment budget with a resumable source cursor; it reports an incomplete source
+instead of treating the first page as the whole map. A frozen cutoff and
+`newerEvidenceDeferred` distinguish later captures from source omissions.
+`outOfWindowInteractions` is separate from verification failures. The live
+inventory lists verified controls and ambiguous same-route actions as leads
+for fresh live inspection, and reports unrepresented states and parsing
+limits. A listed control is not proof it was exercised. Route coverage and
+control leads remain separate from accepted claims.
+
+When the observed state list exceeds the inventory preview, the root calls
+`inspect_state_page(domain, pageToken)` starting with `start` and follows
+25-key frozen pages. Late focus keys are rechecked against scoped observations
+before delegation. On the VPS, `node state-page.mjs --domain host.example`
+shows the same sanitized first page; pass its `nextCursor` with `--page`
+for later pages. The source budget and cursor validation fail closed.
 
 When a route has more than the inventory's first twelve controls, the root
 uses `inspect_control_page` with `pageToken: "start"`, follows the returned
@@ -201,33 +204,58 @@ never reopens the browser or reconciles coverage cases. A private operator can
 set `reviewRetryDecisions: true` for an intentional re-review after evidence
 changes.
 
-## Guarded case reconciliation
+## Domain-only campaign and independent review
 
-Accepted narrow claims do not automatically close coverage cases. The browser-free
-case review pass reads only the exact domain's existing scoped evidence, selects
-single-observation cases with one independently accepted presence claim, and asks
-a separate Pi reviewer child whether that case means exactly the visible state
-presence. Other cases remain `observed_unmapped`, including multi-observation,
-action, and ambiguous cases. No route or workflow completeness follows.
-
-On the remote operator machine, validate the guarded SurrealDB transaction in
-a disposable in-memory database, then run a bounded independent review:
+Run the bounded campaign from the remote machine with only exact domains:
 
 ```sh
-node test/integration-case-reconcile.mjs
+node install-review-schema.mjs
+node mapping-campaign.mjs --domains work.mercor.com
+```
+
+The main Pi root selects mapping slices and deploys mapper children in each
+round. The scheduler repeats root goals within a private round and idle budget,
+then launches browser-free claim review, reviewed case splitting, and case
+contract review in that order. It stops with a provisional status such as
+`stalled` or `budget_exhausted`, not a claim of whole-app coverage. The
+operator config can set `maxMappingRounds`, `maxIdleMappingRounds`,
+`maxReviewsPerGoal`, and `maxCasesPerReviewGoal`. An interrupted phase
+returns a fresh best-effort inventory and a nonzero CLI exit status.
+
+The mapper can propose a machine-readable contract for an observed case:
+one to twelve state observations, up to eight performed action receipts,
+direct claims, visible quotes, and an exact narrow boundary. A separate
+reviewer verifies the complete ordered path, independently active claims,
+capture digests, before/after action receipts, and state endpoints. Only its
+guarded transaction can mark the case reconciled. A proposal or accepted
+claim by itself never closes a case. Run the phases separately when needed:
+
+```sh
+node review-only.mjs --domains work.mercor.com
+node case-split-cli.mjs --domains work.mercor.com
 node case-review-only.mjs --domains work.mercor.com
 ```
 
-The public input is only the domain list; the operator file supplies Pi,
-SurrealDB, and the existing evidence directory. `maxCasesPerReviewGoal` in the
-private operator file defaults to four. The case reviewer sees verified hashes
-and a redacted snapshot excerpt. A successful review records an exact
-one-observation `map_records` pair, `quest-case-reviewer`, and a narrow reason.
-An inconclusive child leaves the case open. A queue with no eligible cases
-performs zero delegations and zero writes, even if the scope contains accepted
-claims. In the current pilot, cases commonly have multiple observations or
-interactions, and one-state presence alone cannot satisfy their contracts.
-The handoff export includes this reason and flags a reconciled case for
-revalidation if its exact accepted claim or capture artifacts no longer match. The audit is a warning, not an automatic
-status downgrade. Additional explicit case contracts are required for
-transitions, form steps, and complete workflows.
+Historical cases with repeated or branching captures may not form one exact
+path. The split reviewer can retain the parent as `superseded`, create narrow
+open child cases, and record an immutable assignment whose union preserves
+all parent evidence. Unsafe partitions stay open. The active denominator
+excludes superseded parents while the handoff preserves their lineage,
+previous decisions, and residual gaps. See [CASE-SPLITS.md](CASE-SPLITS.md).
+
+After the run, export a fresh private index and portable offline bundle:
+
+```sh
+node export-handoff.mjs --domain work.mercor.com --out /private/handoff.json
+node handoff-bundle.mjs create --domain work.mercor.com --handoff /private/handoff.json \
+  --evidence-root /private/evidence --out /private/review.bundle.gz
+node handoff-bundle.mjs verify --bundle /private/review.bundle.gz
+```
+
+The bundle includes exact SHA-verified captures and a redacted report. It is
+private evidence, not a public artifact or an application completeness proof.
+A fresh reviewer can use its `index`, `trace`, `report`, and `extract`
+commands without the application, SurrealDB, or original evidence directory.
+See [HANDOFF-BUNDLE.md](HANDOFF-BUNDLE.md). Other roles, missing data states,
+server effects, and durable outcomes remain unknown without corresponding
+evidence.
