@@ -156,7 +156,7 @@ test("recapture claims the fixed state note only when its stored value matches",
   };
   const writer = { ...config, source: "app_explorer", author: "quest-mapper/job-1" };
   const matching = buildPresenceSql(writer, args, refs, true, true);
-  assert.match(matching, /LET \$sameNote = SELECT id FROM ui_state:map_state WHERE recognition_note = /);
+  assert.match(matching, /LET \$sameNote = SELECT id FROM ui_state:map_state WHERE recognition_note = .* AND revision = 1;/);
   assert.match(matching, /IF \$sameNote\.len\(\) != 1 \{ THROW /);
   assert.match(matching, /values: \["existence", "recognition_note"\]/);
   const changed = buildPresenceSql(writer, args, refs, true, false);
