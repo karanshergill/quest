@@ -89,23 +89,27 @@ try {
       source_id='fixture.view1', area='fixture', label='Fixture view', context='Fixture account', status='unvisited';
   `);
 
+  const jobId = 'fixture-job';
+  const jobDir = path.join(temp, 'job-' + sha(jobId).slice(0, 16));
+  await mkdir(jobDir);
   const screenshot = Buffer.from('fixture screenshot bytes');
   const snapshot = Buffer.from('- heading "Fixture"\n');
-  const screenshotPath = path.join(temp, 'fixture.png');
-  const snapshotPath = path.join(temp, 'fixture.snapshot.txt');
+  const screenshotPath = path.join(jobDir, 'fixture.png');
+  const snapshotPath = path.join(jobDir, 'fixture.snapshot.txt');
   await writeFile(screenshotPath, screenshot);
   await writeFile(snapshotPath, snapshot);
   const config = {
     url: base, namespace, database, username: 'root', password,
     applicationId: 'fixture', contextId: 'fixture', scopeId: 'fixture',
-    jobId: 'fixture-job', caseIds: ['fixture.view1'],
-    evidenceRoot: temp, allowedOrigin: 'https://fixture.invalid',
+    jobId, caseIds: ['fixture.view1'],
+    evidenceRoot: temp, allowedOrigin: 'https://fixture.invalid', requireManifest: true,
   };
   const observation = {
     sourceId: 'fixture.view1', url: 'https://fixture.invalid/view', title: 'Fixture',
     capturedAt: new Date().toISOString(), screenId: 'fixture', stateSlug: 'captured', stateName: 'Captured fixture',
     screenshotPath, screenshotSha256: sha(screenshot), snapshotPath, snapshotSha256: sha(snapshot),
   };
+  await writeFile(path.join(jobDir, observation.sourceId + '.json'), JSON.stringify(observation));
   const before = await readMapContext(config);
   assert.equal(before.screens.some((screen) => screen.id === 'screen:fixture'), true);
   assert.equal(before.states.length, 0);
@@ -150,15 +154,17 @@ try {
   assert.equal(orphan.number, 1);
   const image2 = Buffer.from('second fixture screenshot');
   const tree2 = Buffer.from('- heading "Fixture again"\n');
-  const image2Path = path.join(temp, 'fixture-again.png');
-  const tree2Path = path.join(temp, 'fixture-again.snapshot.txt');
+  const image2Path = path.join(jobDir, 'fixture-again.png');
+  const tree2Path = path.join(jobDir, 'fixture-again.snapshot.txt');
   await writeFile(image2Path, image2);
   await writeFile(tree2Path, tree2);
-  const recaptured = await recordMapPresence(config, {
+  const recaptureInput = {
     ...observation, sourceId: 'fixture.view2', capturedAt: new Date().toISOString(),
     screenshotPath: image2Path, screenshotSha256: sha(image2),
     snapshotPath: tree2Path, snapshotSha256: sha(tree2),
-  });
+  };
+  await writeFile(path.join(jobDir, recaptureInput.sourceId + '.json'), JSON.stringify(recaptureInput));
+  const recaptured = await recordMapPresence(config, recaptureInput);
   assert.equal(recaptured.state, first.state);
   assert.equal(recaptured.checkMap, 0);
   const [noteClaims] = await query(base,
@@ -168,17 +174,19 @@ try {
   async function capture(sourceId, route, slug, offset) {
     const picture = Buffer.from('fixture image for ' + sourceId);
     const tree = Buffer.from('- heading "' + slug + '"\n');
-    const picturePath = path.join(temp, sourceId + '.png');
-    const treePath = path.join(temp, sourceId + '.snapshot.txt');
+    const picturePath = path.join(jobDir, sourceId + '.png');
+    const treePath = path.join(jobDir, sourceId + '.snapshot.txt');
     await writeFile(picturePath, picture);
     await writeFile(treePath, tree);
-    return recordMapPresence(config, {
+    const input = {
       sourceId, url: 'https://fixture.invalid' + route, title: slug,
       capturedAt: new Date(started + offset).toISOString(),
       screenId: 'fixture', stateSlug: slug, stateName: slug,
       screenshotPath: picturePath, screenshotSha256: sha(picture),
       snapshotPath: treePath, snapshotSha256: sha(tree),
-    });
+    };
+    await writeFile(path.join(jobDir, sourceId + '.json'), JSON.stringify(input));
+    return recordMapPresence(config, input);
   }
   const startView = await capture('before-view', '/start', 'start', 1000);
   const detailView = await capture('after-view', '/detail', 'detail', 9000);
@@ -188,7 +196,7 @@ try {
     action: 'click', selector: 'button.detail', startedAt: new Date(started + 3000).toISOString(),
     performedAt: new Date(started + 5000).toISOString(),
   };
-  const receiptPath = path.join(temp, 'open-detail.interaction.json');
+  const receiptPath = path.join(jobDir, 'open-detail.interaction.json');
   const receiptBytes = Buffer.from(JSON.stringify(receipt));
   await writeFile(receiptPath, receiptBytes);
   const transitionArgs = {
