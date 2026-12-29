@@ -137,6 +137,30 @@ try {
   await recordMapPresence(config, observation);
   const [backfilled] = await query(base, `SELECT sha256 FROM ${first.artifacts[0]};`);
   assert.equal(backfilled[0].sha256, observation.screenshotSha256);
+  // An older partial claim can leave the fixed state note without coverage.
+  // A new verified capture of the same state restores a candidate note claim.
+  const firstShort = first.claim.split('map_presence_')[1];
+  await query(base, 'UPDATE ONLY covers:map_' + firstShort +
+    '_state SET values = ["existence"];');
+  const [orphan] = await query(base,
+    'RETURN fn::check_map(NONE, { scope: mapping_scope:fixture });');
+  assert.equal(orphan.number, 1);
+  const image2 = Buffer.from('second fixture screenshot');
+  const tree2 = Buffer.from('- heading "Fixture again"\n');
+  const image2Path = path.join(temp, 'fixture-again.png');
+  const tree2Path = path.join(temp, 'fixture-again.snapshot.txt');
+  await writeFile(image2Path, image2);
+  await writeFile(tree2Path, tree2);
+  const recaptured = await recordMapPresence(config, {
+    ...observation, sourceId: 'fixture.view2', capturedAt: new Date().toISOString(),
+    screenshotPath: image2Path, screenshotSha256: sha(image2),
+    snapshotPath: tree2Path, snapshotSha256: sha(tree2),
+  });
+  assert.equal(recaptured.state, first.state);
+  assert.equal(recaptured.checkMap, 0);
+  const [noteClaims] = await query(base,
+    'SELECT values FROM covers WHERE in = ' + recaptured.claim + ' AND out = ' + first.state + ';');
+  assert.deepEqual(noteClaims[0].values, ['existence', 'recognition_note']);
   const started = Date.now() - 12000;
   async function capture(sourceId, route, slug, offset) {
     const picture = Buffer.from('fixture image for ' + sourceId);
