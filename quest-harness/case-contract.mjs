@@ -68,7 +68,7 @@ export function suggestVerifiedVisibleQuote(snapshot, stateName) {
       snapshot.includes(stateName)) return stateName;
   const candidates = [];
   for (const line of snapshot.split('\n')) {
-    const match = line.match(/^\s*-\s*(heading|dialog|tab|button|link)\s+"([^"\n]+)"/i);
+    const match = line.match(/^\s*(?:-\s*)?(?:\[e\d+\]\s*)?(heading|dialog|tab|button|link)\s+"([^"\n]+)"/i);
     if (!match || !genericUiLabel(match[2])) continue;
     candidates.push({ quote: match[2], rank: {
       heading: 0, dialog: 1, tab: 2, button: 3, link: 4,
