@@ -96,13 +96,13 @@ try {
     scopeId: 'fixture', jobId, caseIds: ['fixture.flow'], evidenceRoot: temp,
     allowedOrigin: 'https://fixture.invalid', requireManifest: true };
   const beforeManifest = await capture('before-view', '/start',
-    'Fixture start view', now - 20000);
+    'Start overview', now - 20000);
   const afterManifest = await capture('after-view', '/detail',
-    'Fixture detail view', now - 5000);
+    'Detail overview', now - 5000);
   const before = await recordMapPresence(config, { ...beforeManifest,
-    screenId: 'fixture', stateSlug: 'start', stateName: 'Fixture start view' });
+    screenId: 'fixture', stateSlug: 'start', stateName: 'Start overview' });
   const after = await recordMapPresence(config, { ...afterManifest,
-    screenId: 'fixture', stateSlug: 'detail', stateName: 'Fixture detail view' });
+    screenId: 'fixture', stateSlug: 'detail', stateName: 'Detail overview' });
   const receipt = { interactionId: 'open-detail', beforeSourceId: 'before-view',
     status: 'performed', action: 'click', selector: 'button.detail',
     url: beforeManifest.url, resultUrl: afterManifest.url,
@@ -131,9 +131,9 @@ try {
     boundary: 'Observed a click from the fixture start view to the fixture detail view in this one recorded account context.',
     states: [
       { observationId: before.observation, stateId: before.state,
-        claimId: before.claim, visibleQuote: 'Fixture start view' },
+        claimId: before.claim, visibleQuote: 'Start overview' },
       { observationId: after.observation, stateId: after.state,
-        claimId: after.claim, visibleQuote: 'Fixture detail view' },
+        claimId: after.claim, visibleQuote: 'Detail overview' },
     ],
     actions: [{ interactionId: transition.interaction, actionId: transition.action,
       claimId: transition.claim, beforeObservationId: before.observation,
@@ -143,11 +143,11 @@ try {
   assert.equal(stillCandidate.eligible, false);
   assert.ok(stillCandidate.blockers.includes('claim_not_independently_accepted'));
   for (const [claimId, evidenceIds, anchors] of [
-    [before.claim, [before.observation], [{ evidenceId: before.observation, quote: 'Fixture start view' }]],
-    [after.claim, [after.observation], [{ evidenceId: after.observation, quote: 'Fixture detail view' }]],
+    [before.claim, [before.observation], [{ evidenceId: before.observation, quote: 'Start overview' }]],
+    [after.claim, [after.observation], [{ evidenceId: after.observation, quote: 'Detail overview' }]],
     [transition.claim, [before.observation, transition.interaction, after.observation],
-      [{ evidenceId: before.observation, quote: 'Fixture start view' },
-        { evidenceId: after.observation, quote: 'Fixture detail view' }]],
+      [{ evidenceId: before.observation, quote: 'Start overview' },
+        { evidenceId: after.observation, quote: 'Detail overview' }]],
   ]) {
     await acceptObservedClaim(config, { claimId, reviewedEvidenceIds: evidenceIds,
       observationAnchors: anchors,
@@ -165,8 +165,8 @@ try {
     reviewedEvidenceIds: reviewed.evidenceIds, reviewedClaimIds: reviewed.claimIds,
     reviewedActionIds: [transition.interaction],
     observationAnchors: [
-      { observationId: before.observation, quote: 'Fixture start view' },
-      { observationId: after.observation, quote: 'Fixture detail view' },
+      { observationId: before.observation, quote: 'Start overview' },
+      { observationId: after.observation, quote: 'Detail overview' },
     ],
     reason: 'Observed a click from the start view to the detail view in this recorded fixture context.',
   };
