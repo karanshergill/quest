@@ -419,7 +419,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
         targetRef = refs[0];
       }
       const started = { interactionId, beforeSourceId, status: 'started', url: before.url,
-        action, selector, startedAt: new Date().toISOString() };
+        action, selector, targetRef, startedAt: new Date().toISOString() };
       await writeExclusive(receiptPath, JSON.stringify(started, null, 2) + '\n');
       if (action === 'click') await command('act', [targetRef]);
       else if (action === 'fill') await command('type', [targetRef, value]);
