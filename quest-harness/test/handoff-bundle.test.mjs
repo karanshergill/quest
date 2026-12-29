@@ -138,3 +138,27 @@ test('rejects foreign domain, changed bytes, unsafe path, and absent sidecar evi
     assert.equal((await verifyHandoffBundle(fx.destination)).manifest.sidecarCount, 0);
   } finally { await rm(fx.temp, { recursive: true, force: true }); }
 });
+
+test('offline case index and trace preserve split lineage', () => {
+  const review = { handoff: {
+    domain: 'fixture.example', scope: 'mapping_scope:fixture',
+    boundary: { completeness: 'not asserted' },
+    inventory: { cases: [
+      { id: 'coverage_case:parent', sourceId: 'parent', status: 'superseded',
+        evidenceRefs: [], supersededBy: 'quest_case_split:split_fixture' },
+      { id: 'coverage_case:child', sourceId: 'parent.part_01_abcdef12',
+        status: 'observed_unmapped', evidenceRefs: [],
+        derivedFrom: 'coverage_case:parent' },
+    ] },
+    caseSplits: [{ id: 'quest_case_split:split_fixture',
+      parent: 'coverage_case:parent', children: ['coverage_case:child'],
+      assignmentSha256: 'a'.repeat(64) }],
+    claims: [], observations: [], interactions: [], captures: [], artifacts: [],
+  } };
+  const index = bundleRecordIndex(review);
+  assert.equal(index.cases[0].supersededBy, 'quest_case_split:split_fixture');
+  assert.equal(index.cases[1].derivedFrom, 'coverage_case:parent');
+  const trace = traceBundleRecord(review, 'coverage_case:child');
+  assert.equal(trace.lineage.split.parent, 'coverage_case:parent');
+  assert.equal(trace.lineage.sourceId, 'parent.part_01_abcdef12');
+});
