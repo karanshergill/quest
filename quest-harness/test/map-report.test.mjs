@@ -102,6 +102,14 @@ test('report shows superseded lineage without double counting its case source', 
     status: 'observed_unmapped', derivedFrom: 'coverage_case:entry',
     supersededBy: null,
   });
+  handoff.caseSplits = [{
+    id: 'quest_case_split:split_fixture', parent: 'coverage_case:entry',
+    children: ['coverage_case:child'],
+    evidenceRefs: ['ui_observation:first', 'interaction_occurrence:open'],
+    assignmentSha256: 'a'.repeat(64), priorReviewRefs: [],
+  }];
+  handoff.audit.caseLineage = { splitCount: 1, supersededParents: 1,
+    derivedChildren: 1, missingSplitRecords: [], invalidSplitRecords: [] };
   const { fingerprintSha256: previous, ...body } = handoff;
   handoff.fingerprintSha256 = createHash('sha256')
     .update(JSON.stringify(body)).digest('hex');
@@ -110,4 +118,6 @@ test('report shows superseded lineage without double counting its case source', 
   assert.match(report, /coverage_case:entry/);
   assert.match(report, /quest_case_split:split_fixture/);
   assert.match(report, /home\.amendments-empty\.part_01_abcdef1234/);
+  assert.match(report, /Reviewed case splits/);
+  assert.match(report, /Invalid split assignments \| 0/);
 });
