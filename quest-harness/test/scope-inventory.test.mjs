@@ -117,3 +117,53 @@ test('frontier includes only the declared origin and strips arbitrary URL values
   assert.equal(JSON.stringify(inventory.frontier).includes('email='), false);
   assert.equal(JSON.stringify(inventory.frontier).includes('else.example'), false);
 });
+
+test('integrity leads expose only scoped record IDs and observed safe focus keys', async () => {
+  const calls = [];
+  const address = 'https://fixture.example/explore/jane-doe?tab=privacy&email=alice@example.com';
+  const inventory = await readScopeInventory({ ...base,
+    allowedOrigin: 'https://fixture.example',
+    fetchImpl: async (_url, request) => {
+      calls.push(request.body);
+      if (calls.length === 1) return sqlReply([
+        [{ id: 'application:fixture' }],
+        [{ id: 'mapping_scope:fixture', application: 'application:fixture' }],
+        [{ id: 'observation_context:fixture', application: 'application:fixture' }],
+      ]);
+      if (calls.length === 2) return sqlReply([
+        [], { db_ready: false, total: 0 }, { number: 0, gaps: [] },
+        { number: 2, rules_checked: 51, problems: [
+          { rule: 'value without claim', id: 'ui_state:map_target',
+            record: 'ui-state:alice@example.com', problem: 'No claim covers private details' },
+          { rule: 'value without claim', id: 'ui_state:bad;DROP',
+            record: 'private@example.com', problem: 'private@example.com' },
+        ] },
+      ]);
+      if (calls.length === 3) return sqlReply([
+        [{ id: 'ui_observation:map_before', context: 'observation_context:fixture',
+          source_id: 'job/before', address_shown: address }],
+        [],
+      ]);
+      if (calls.length === 4) return sqlReply([[], []]);
+      if (calls.length === 5) return sqlReply([[
+        { in: 'ui_observation:map_before', out: 'ui_state:map_target',
+          observation_context: 'observation_context:fixture', address_shown: address },
+        { in: 'ui_observation:foreign', out: 'ui_state:map_target',
+          observation_context: 'observation_context:other',
+          address_shown: 'https://else.example/private' },
+      ]]);
+      throw new Error('Unexpected integrity query');
+    },
+  });
+  assert.equal(inventory.checkMap.number, 2);
+  assert.equal(inventory.checkMap.rulesChecked, 51);
+  assert.equal(inventory.checkMap.unsupportedIdCount, 1);
+  assert.equal(inventory.checkMap.problems[0].id, 'ui_state:map_target');
+  assert.match(inventory.checkMap.problems[0].focusKeys[0],
+    /^\/explore\/:path_[a-f0-9]{10}\?tab=privacy$/);
+  assert.equal(inventory.checkMap.problems[1].id, null);
+  assert.deepEqual(inventory.checkMap.problems[1].focusKeys, []);
+  assert.match(calls[4], /instance_of WHERE out IN \[ui_state:map_target\]/);
+  const sanitized = JSON.stringify(inventory.checkMap);
+  assert.doesNotMatch(sanitized, /alice@example|jane-doe|private details|DROP|else\.example/);
+});
