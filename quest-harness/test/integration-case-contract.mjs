@@ -191,6 +191,49 @@ try {
   assert.equal((Array.isArray(report) ? report[0] : report)?.number, 0);
   assert.equal((Array.isArray(coverage) ? coverage[0] : coverage)?.db_ready, false);
   assert.equal((Array.isArray(coverage) ? coverage[0] : coverage)?.unvisited, 1);
+  // A performed action can leave the same UI state classified on both sides.
+  // Both observations and the receipt must still verify independently.
+  await query("CREATE coverage_case:fixture_same SET application=application:fixture, " +
+    "scope=mapping_scope:fixture, source_id='fixture.same', area='fixture', " +
+    "label='Repeat same view action', context='Fixture account', status='unvisited';");
+  const sameConfig = { ...config, caseIds: ['fixture.same'] };
+  const sameBeforeManifest = await capture('same-before', '/same',
+    'Start overview', now - 40000);
+  const sameAfterManifest = await capture('same-after', '/same',
+    'Start overview', now - 30000);
+  const sameBefore = await recordMapPresence(sameConfig, { ...sameBeforeManifest,
+    screenId: 'fixture', stateSlug: 'same', stateName: 'Start overview' });
+  const sameAfter = await recordMapPresence(sameConfig, { ...sameAfterManifest,
+    screenId: 'fixture', stateSlug: 'same', stateName: 'Start overview' });
+  assert.equal(sameBefore.state, sameAfter.state);
+  const sameReceipt = { interactionId: 'repeat-same-view',
+    beforeSourceId: 'same-before', status: 'performed', action: 'click',
+    selector: 'button.repeat', url: sameBeforeManifest.url,
+    resultUrl: sameAfterManifest.url,
+    performedAt: new Date(now - 35000).toISOString() };
+  const sameReceiptBytes = Buffer.from(JSON.stringify(sameReceipt));
+  const sameReceiptPath = path.join(jobDir, 'repeat-same-view.interaction.json');
+  await writeFile(sameReceiptPath, sameReceiptBytes);
+  const sameTransition = await recordMapUiTransition(sameConfig, {
+    interactionId: 'repeat-same-view', beforeSourceId: 'same-before',
+    afterSourceId: 'same-after',
+    beforeObservationId: sameBefore.observation.split(':')[1],
+    afterObservationId: sameAfter.observation.split(':')[1],
+    beforeStateId: sameBefore.state.split(':')[1],
+    afterStateId: sameAfter.state.split(':')[1],
+    actionSlug: 'repeat-same-view', actionName: 'Repeat same view action',
+    interactionReceiptPath: sameReceiptPath,
+    interactionReceiptSha256: sha(sameReceiptBytes),
+  });
+  await recordMapCaseProgress(sameConfig, { caseSourceId: 'fixture.same',
+    evidenceIds: [sameBefore.observation, sameTransition.interaction,
+      sameAfter.observation] });
+  const sameInputs = await readCaseContractInputs(sameConfig, 'fixture.same');
+  assert.equal(sameInputs.proposalFeasible, true, JSON.stringify(sameInputs.blockers));
+  assert.deepEqual(sameInputs.suggestedOrder.observationIds,
+    [sameBefore.observation, sameAfter.observation]);
+  assert.deepEqual(sameInputs.suggestedOrder.interactionIds,
+    [sameTransition.interaction]);
   process.stdout.write('Disposable multi-evidence case contract integration passed\n');
 } finally {
   server.kill('SIGTERM');
