@@ -79,7 +79,8 @@ try {
   const now = Date.now();
   async function capture(sourceId, route, heading, capturedAt) {
     const screenshot = Buffer.from('fixture screenshot ' + sourceId);
-    const snapshot = Buffer.from('- heading "' + heading + '"\n');
+    const snapshot = Buffer.from(JSON.stringify({ tree:
+      '[e1] heading "' + heading + '"\n', text: 'Private fixture body user@example.com' }));
     const screenshotPath = path.join(jobDir, sourceId + '.png');
     const snapshotPath = path.join(jobDir, sourceId + '.snapshot.txt');
     await writeFile(screenshotPath, screenshot);
