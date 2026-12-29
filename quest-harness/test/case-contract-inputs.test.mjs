@@ -48,6 +48,17 @@ test('suggested quote is a verbatim, generic accessible name from a verified sna
   assert.equal(suggestVerifiedVisibleQuote(fallback, 'Imaginary dashboard'), quote);
 });
 
+test('suggested quote accepts ID-prefixed accessibility role lines', () => {
+  const heading = '[e12] heading "Applications overview"';
+  const button = '- [e8] button "Search all jobs"';
+  assert.equal(suggestVerifiedVisibleQuote(heading, 'Different generated title'),
+    'Applications overview');
+  assert.equal(suggestVerifiedVisibleQuote(button, 'Different generated title'),
+    'Search all jobs');
+  const mixed = '[e11] textbox "Candidate Jane Smith profile"\n' + button;
+  assert.equal(suggestVerifiedVisibleQuote(mixed, null), 'Search all jobs');
+});
+
 test('suggested quote fails closed on private or unverified looking content', () => {
   assert.equal(suggestVerifiedVisibleQuote(
     '- heading "Candidate Jane Smith 1234567890"\n- textbox "user@example.com"',
