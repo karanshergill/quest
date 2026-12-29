@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node coordinator.mjs",
-    "check": "node --check coordinator.mjs && node --check scope-inventory.mjs && node --check state-page.mjs && node --check mapper-dynamic.mjs && node --check mapper-bootstrap.mjs && node --check mapper-browser.mjs && node --check mapper-interceptor.mjs && node --check mapper-db.mjs && node --check mapper-transition.mjs && node --check mapper-case.mjs && node --check case-reconcile.mjs && node --check case-contract.mjs && node --check case-review-only.mjs && node --check case-split.mjs && node --check case-split-cli.mjs",
+    "check": "node --check coordinator.mjs && node --check scope-inventory.mjs && node --check state-page.mjs && node --check mapper-dynamic.mjs && node --check mapper-bootstrap.mjs && node --check mapper-browser.mjs && node --check mapper-interceptor.mjs && node --check mapper-db.mjs && node --check mapper-transition.mjs && node --check mapper-case.mjs && node --check case-reconcile.mjs && node --check case-contract.mjs && node --check case-review-only.mjs && node --check case-split.mjs && node --check case-split-cli.mjs && node --check case-proposal-only.mjs",
     "test": "node --test test/*.test.mjs",
     "test:integration": "node test/integration-surreal.mjs && node test/integration-case-reconcile.mjs && node test/integration-case-contract.mjs && node test/integration-case-split.mjs"
   },
