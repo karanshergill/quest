@@ -59,6 +59,10 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
       inventory, rows };
     const result = await assembleHandoff(data);
     assert.equal(result.inventory.total, 1);
+    const directRows = structuredClone(rows);
+    directRows.cases[0].evidence_refs = ['artifact:map_image'];
+    const direct = await assembleHandoff({ ...data, rows: directRows });
+    assert.deepEqual(direct.audit.evidenceReferences.missingCaseEvidence, []);
     const splitRows = structuredClone(rows);
     const parentRefs = ['ui_observation:map_first', 'ui_observation:map_second',
       'interaction_occurrence:map_action'];
