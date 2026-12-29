@@ -14,6 +14,7 @@ import { GoalRunDoc, GoalDispatchDoc, ReviewerJobDoc, validateGoal } from './coo
 import { createDynamicMapperExtension } from './mapper-dynamic.mjs';
 import { resolveDomainScope } from './mapper-bootstrap.mjs';
 import { inspectPresenceCase, createPresenceCaseReviewExtension } from './case-reconcile.mjs';
+import { inspectCaseContract, createCaseContractReviewExtension } from './case-contract.mjs';
 
 const SIMPLE = /^[a-z][a-z0-9_]{0,79}$/;
 const SOURCE = /^[a-z0-9][a-z0-9._-]{0,159}$/;
@@ -35,6 +36,23 @@ by a single presence capture. If the case name implies an action or broader
 outcome, report inconclusive and do not call reconcile_presence_case.
 No browser, mapper, or claim-acceptance tools are available. Never invent
 evidence. Report only IDs and narrow conclusions, no personal values.`;
+const CONTRACT_ROOT_INSTRUCTIONS = `You coordinate independent review of proposed
+black-box case contracts. Call inspect_case_review_queue. Delegate one eligible
+case at a time to a separate Pi reviewer, then reinspect. Eligibility certifies
+structure and artifact hashes, not semantic meaning. Report accepted, declined,
+inconclusive, and remaining cases. No browser, mapper, capture, claim acceptance,
+or direct database mutation tools. Do not infer whole-app completeness.`;
+const CONTRACT_CHILD_INSTRUCTIONS = `You independently review one proposed scoped
+case contract. Call inspect_case_contract for exactly the delegated caseSourceId.
+Compare the inventory label and proposal title/boundary to every verified visible
+state, screenshot/snapshot digest, performed UI action receipt, before/after
+capture, and independently active claim. If a label implies an outcome beyond
+the evidence, use record_case_contract_decision with declined or inconclusive.
+Accept only the exact states/actions visible in this one recorded actor context.
+Provide concrete visible quote from each observation, all exact claim/evidence
+IDs and action receipt IDs. Describe the narrow observed UI sequence. Never
+assert permissions, persisted results, unseen branches, or application-wide
+completeness. No browser or mapper tools are available. Do not invent evidence.`;
 const id = (value) => typeof value === 'string' ? value :
   value?.tb && value?.id !== undefined ? value.tb + ':' + value.id :
   value?.id !== undefined ? id(value.id) : String(value);
@@ -82,8 +100,15 @@ export async function readPresenceCaseQueue(config, domain, plan, {
     eligible, blockedCounts: blockers, scannedComplete: true,
     reviewScope: 'single observed state presence only' };
 }
+export async function readCaseContractQueue(config, domain, plan, {
+  inspectCase = inspectCaseContract,
+} = {}) {
+  const result = await readPresenceCaseQueue(config, domain, plan, { inspectCase });
+  return { ...result, reviewScope: 'exact proposed visible states and UI actions only' };
+}
 export function createCaseReviewCoordinatorExtension({ goal, queueReader,
-  caseReviewExtension, model, maxCasesPerGoal = 4, maxTurns = 10 }) {
+  caseReviewExtension, model, maxCasesPerGoal = 4, maxTurns = 10,
+  reviewMode = 'presence' }) {
   if (!caseReviewExtension || !model || typeof queueReader !== 'function' ||
       !Number.isInteger(maxCasesPerGoal) || maxCasesPerGoal < 1 || maxCasesPerGoal > 20) {
     throw new Error('Bounded independent case reviewer and queue are required');
@@ -94,8 +119,12 @@ export function createCaseReviewCoordinatorExtension({ goal, queueReader,
     execute: async (_args) => ({ output: [{ type: 'text',
       text: JSON.stringify(await Promise.all(goal.domains.map(queueReader))) }] }),
   });
-  const delegate = defineTool({ name: 'delegate_presence_case_review', replay: 'safe',
-    description: 'Spawn one independent child for a narrowly eligible single-presence case. No browser or mapper.',
+  if (!['presence', 'contract'].includes(reviewMode)) throw new Error('Unknown case review mode');
+  const delegate = defineTool({ name: reviewMode === 'contract' ?
+    'delegate_case_contract_review' : 'delegate_presence_case_review', replay: 'safe',
+    description: reviewMode === 'contract' ?
+      'Spawn one independent child to review an exact proposed case contract. No browser or mapper.' :
+      'Spawn one independent child for a narrowly eligible single-presence case. No browser or mapper.',
     parameters: obj({ domain: str(), caseSourceId: str() }),
     execute: async (args, api, context) => {
       if (!goal.domains.includes(args.domain) || !SOURCE.test(args.caseSourceId)) {
@@ -125,7 +154,8 @@ export function createCaseReviewCoordinatorExtension({ goal, queueReader,
         const child = await tx.createConversation({ ownership: { kind: 'task', taskId: api.taskId } });
         (await tx.doc(ReviewerJobDoc, child.id)).job = job;
         await configure(tx, child.id, { model, extensions: [caseReviewExtension],
-          instructions: CHILD_INSTRUCTIONS, maxTurns });
+          instructions: reviewMode === 'contract' ? CONTRACT_CHILD_INSTRUCTIONS :
+            CHILD_INSTRUCTIONS, maxTurns });
         return child.id;
       }, context);
       await api.details({ conversationId: childId }, context);
@@ -148,7 +178,9 @@ export function createCaseReviewCoordinatorExtension({ goal, queueReader,
 export async function runCaseReviewGoal(config, {
   models, storage, resolveScope = resolveDomainScope,
   readQueue = readPresenceCaseQueue, reviewerExtensionsForJob,
+  reviewMode = 'presence',
 } = {}) {
+  if (!['presence', 'contract'].includes(reviewMode)) throw new Error('Unknown case review mode');
   const goalInput = config.goal ?? { domains: config.domains };
   const scoped = validateGoal(goalInput, undefined);
   if (!config.surreal || !path.isAbsolute(config.browser?.evidenceRoot ?? '')) {
@@ -183,10 +215,14 @@ export async function runCaseReviewGoal(config, {
     const plan = plans.get(job.domain);
     if (!plan) throw new Error('Reviewer job domain is outside scope');
     if (reviewerExtensionsForJob) return reviewerExtensionsForJob(job, plan);
-    return [createPresenceCaseReviewExtension({ ...config.surreal,
+    const reviewConfig = { ...config.surreal,
       applicationId: plan.applicationId, contextId: plan.contextId,
       scopeId: plan.scopeId, allowedOrigin: 'https://' + job.domain,
-      evidenceRoot: config.browser.evidenceRoot, delegatedCaseSourceId: job.caseSourceId })];
+      evidenceRoot: config.browser.evidenceRoot, delegatedCaseSourceId: job.caseSourceId,
+      reviewJobId: job.jobId };
+    return [reviewMode === 'contract' ?
+      createCaseContractReviewExtension(reviewConfig) :
+      createPresenceCaseReviewExtension(reviewConfig)];
   };
   const dynamic = createDynamicMapperExtension({
     templateExtensions: await buildReviewer(template), buildExtensions: buildReviewer,
@@ -216,10 +252,12 @@ export async function runCaseReviewGoal(config, {
     const goal = validateGoal(goalInput, undefined, {}, runId);
     const coordinator = createCaseReviewCoordinatorExtension({
       goal, queueReader, caseReviewExtension: dynamic, model,
-      maxCasesPerGoal: budget, maxTurns: config.caseReviewerMaxTurns ?? 10 });
+      maxCasesPerGoal: budget, maxTurns: config.caseReviewerMaxTurns ?? 10,
+      reviewMode });
     registry.install(coordinator);
     await root.configure({ model, extensions: [coordinator],
-      instructions: ROOT_INSTRUCTIONS,
+      instructions: reviewMode === 'contract' ? CONTRACT_ROOT_INSTRUCTIONS :
+        ROOT_INSTRUCTIONS,
       maxTurns: config.caseReviewCoordinatorMaxTurns ?? 60 }, context);
     harness.resume();
     const dispatches = async () => root.commit(async (tx) => {
@@ -266,6 +304,13 @@ export async function runCaseReviewGoal(config, {
       coordinatorConversationId: root.id, queues };
   } finally { await harness.close(context); }
 }
+/** Default pilot path: independently review mapper-proposed multi-evidence cases. */
+export async function runContractReviewGoal(config, options = {}) {
+  return runCaseReviewGoal(config, {
+    ...options, reviewMode: 'contract',
+    readQueue: options.readQueue ?? readCaseContractQueue,
+  });
+}
 async function main() {
   if (process.argv[2] !== '--domains' || !process.argv[3] || process.argv.length !== 4) {
     throw new Error('Usage: node case-review-only.mjs --domains host.example[,other.example]');
@@ -277,7 +322,7 @@ async function main() {
     (config.surreal.passwordFile ? (await readFile(config.surreal.passwordFile, 'utf8')).trim() :
       process.env.QUEST_SURREAL_PASSWORD);
   config.goal = { domains: process.argv[3].split(',').map((item) => item.trim()).filter(Boolean) };
-  const result = await runCaseReviewGoal(config);
+  const result = await runContractReviewGoal(config);
   process.stdout.write(JSON.stringify(result) + '\n');
   if (result.status !== 'done') process.exitCode = 1;
 }
@@ -285,3 +330,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   main().catch((error) => { process.stderr.write('Quest case-review-only: ' + error.message + '\n');
     process.exitCode = 1; });
 }
+
