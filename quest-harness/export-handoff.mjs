@@ -126,6 +126,10 @@ function exportControlFrontier(raw = {}) {
       controlsTruncated: Boolean(route.controlsTruncated),
       capturesWithoutParsedControls: Number.isInteger(route.capturesWithoutParsedControls) ?
         route.capturesWithoutParsedControls : null,
+      attributedAttemptCount: boundedCount(route.attributedAttemptCount),
+      unattributedAttemptCount: boundedCount(route.unattributedAttemptCount),
+      unattributedInteractionEvidenceIds: sortedIds(checkedRows(
+        route.unattributedInteractionEvidenceIds ?? [], 'unattributed route actions', 5)),
       controls: checkedRows(route.controls ?? [], 'control leads', 12).map((item) => ({
         key: /^[a-f0-9]{20}$/.test(item.key ?? '') ? item.key : null,
         role: CONTROL_ROLES.has(item.role) ? item.role : 'unknown',
@@ -133,6 +137,9 @@ function exportControlFrontier(raw = {}) {
         riskHint: ['disabled', 'consequential', 'input', 'unknown_effect'].includes(item.riskHint) ?
           item.riskHint : 'unknown_effect',
         evidenceIds: sortedIds((item.evidenceIds ?? []).slice(0, 3)),
+        attemptedReceiptCount: boundedCount(item.attemptedReceiptCount),
+        attemptedReceiptEvidenceIds: sortedIds(checkedRows(
+          item.attemptedReceiptEvidenceIds ?? [], 'control attempt receipts', 5)),
       })),
     }));
   const ambiguousInteractions = checkedRows(raw.ambiguousInteractions ?? [],
@@ -142,6 +149,12 @@ function exportControlFrontier(raw = {}) {
     action: ['click', 'fill', 'press', 'select'].includes(item.action) ? item.action : 'unknown',
     snapshotChanged: Boolean(item.snapshotChanged), effect: 'requires_review',
   }));
+  const unattributedInteractions = checkedRows(raw.unattributedInteractions ?? [],
+    'unattributed actions', 20).map((item) => ({
+    evidenceId: id(item.evidenceId), routeKey: safeControlRoute(item.routeKey),
+    reason: item.reason === 'control_not_attributable_from_before_capture' ?
+      item.reason : 'unknown',
+  }));
   const failures = checkedRows(raw.failures?.sample ?? [], 'control verification failures', 20)
     .map((item) => ({ evidenceId: id(item.evidenceId), reason: scrub(item.reason, 40) }));
   return {
@@ -149,6 +162,9 @@ function exportControlFrontier(raw = {}) {
     routes, moreRoutes: Boolean(raw.moreRoutes), moreControls: Boolean(raw.moreControls),
     ambiguousInteractions, ambiguousInteractionCount: raw.ambiguousInteractionCount ??
       ambiguousInteractions.length,
+    attributedAttemptCount: boundedCount(raw.attributedAttemptCount),
+    unattributedAttemptCount: boundedCount(raw.unattributedAttemptCount),
+    unattributedInteractions,
     failures: { count: raw.failures?.count ?? failures.length, sample: failures },
     sourceWindow: raw.sourceWindow ? {
       observationLimit: boundedCount(window.observationLimit),
@@ -173,7 +189,7 @@ function exportControlFrontier(raw = {}) {
     interactionsScanned: raw.interactionsScanned ?? null,
     unparsedCaptureCount: raw.unparsedCaptureCount ?? null,
     parsingIncomplete: Boolean(raw.parsingIncomplete), truncated: Boolean(raw.truncated),
-    note: 'Derived controls are leads, not proof of exercise or safe action.',
+    note: 'Derived controls are leads; receipt attribution proves an attempted action only, not effect or safety.',
   };
 }
 
