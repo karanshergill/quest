@@ -555,6 +555,18 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
         artifact.status === 'verified'));
     return !exactClaim || !bytesVerified;
   }).map((item) => item.id);
+  const contractRevalidation = contractReviewedCases.filter((item) => {
+    const contract = contractById.get(item.contractRef);
+    const decision = caseContractReviews.find((review) =>
+      review.contractId === item.contractRef && review.outcome === 'accepted');
+    return !contract || !decision || decision.caseId !== item.id ||
+      decision.proposalSha256 !== contract.proposalSha256 ||
+      JSON.stringify(contract.evidenceRefs) !== JSON.stringify(item.evidenceRefs) ||
+      JSON.stringify(decision.evidenceRefs) !== JSON.stringify(item.evidenceRefs) ||
+      JSON.stringify(decision.mapRecords) !== JSON.stringify(item.mapRecords) ||
+      contract.claimRefs.some((ref) => !claims.some((claim) =>
+        claim.id === ref && claim.activeByReviewer));
+  }).map((item) => item.id);
   const activeByReviewer = claims.filter((item) => item.activeByReviewer).length;
   const recordedReviewerEvents = claims.reduce((sum, item) => sum + item.reviewerEvents.length, 0);
   const document = {
@@ -598,6 +610,10 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
         narrowPresenceReviewed: reviewedCases.length,
         multiEvidenceContractReviewed: contractReviewedCases.length,
         needsRevalidation: caseRevalidation,
+        contractNeedsRevalidation: contractRevalidation,
+        contractDecisions: { accepted: caseContractReviews.filter((item) => item.outcome === 'accepted').length,
+          declined: caseContractReviews.filter((item) => item.outcome === 'declined').length,
+          inconclusive: caseContractReviews.filter((item) => item.outcome === 'inconclusive').length },
         contract: 'only independently reviewed exact observed UI paths; no application-wide completeness',
       },
       claimReview: { recordedReviewerEvents, activeByReviewer,
