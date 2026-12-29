@@ -60,21 +60,50 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
     const result = await assembleHandoff(data);
     assert.equal(result.inventory.total, 1);
     const splitRows = structuredClone(rows);
+    const parentRefs = ['ui_observation:map_first', 'ui_observation:map_second',
+      'interaction_occurrence:map_action'];
     splitRows.cases[0].status = 'superseded';
     splitRows.cases[0].superseded_by = 'quest_case_split:split_fixture';
-    splitRows.cases.push({ ...splitRows.cases[0], id: 'coverage_case:disc_child',
-      source_id: 'entry.part_01_abcdef1234', status: 'observed_unmapped',
+    splitRows.cases[0].evidence_refs = parentRefs;
+    splitRows.cases.push({ ...splitRows.cases[0], id: 'coverage_case:disc_child_one',
+      source_id: 'entry.part_01_abcdef12', status: 'observed_unmapped',
+      evidence_refs: ['ui_observation:map_first'],
       derived_from: 'coverage_case:disc_entry', superseded_by: null });
+    splitRows.cases.push({ ...splitRows.cases[0], id: 'coverage_case:disc_child_two',
+      source_id: 'entry.part_02_abcdef12', status: 'observed_unmapped',
+      evidence_refs: ['ui_observation:map_second', 'interaction_occurrence:map_action'],
+      derived_from: 'coverage_case:disc_entry', superseded_by: null });
+    splitRows.caseSplits = [{ id: 'quest_case_split:split_fixture',
+      application: 'application:fixture', scope: 'mapping_scope:disc_fixture',
+      context: 'observation_context:disc_fixture',
+      parent: 'coverage_case:disc_entry',
+      children: ['coverage_case:disc_child_one', 'coverage_case:disc_child_two'],
+      evidence_refs: parentRefs,
+      assignments: [
+        { childId: 'coverage_case:disc_child_one', sourceId: 'entry.part_01_abcdef12',
+          kind: 'path', observationIds: ['ui_observation:map_first'],
+          interactionIds: [], evidenceIds: ['ui_observation:map_first'] },
+        { childId: 'coverage_case:disc_child_two', sourceId: 'entry.part_02_abcdef12',
+          kind: 'residual', observationIds: [], interactionIds: [],
+          evidenceIds: ['ui_observation:map_second', 'interaction_occurrence:map_action'] },
+      ],
+      parent_evidence_sha256: sha('parent'), assignment_sha256: sha('assignment'),
+      verified_artifact_sha256: sha('verified'), request_sha256: sha('request'),
+      prior_review_refs: [], reason: 'Verified partition of observed route and action.',
+      reviewer: 'quest-split-reviewer', recorded_at: '2026-12-29T12:01:00Z' }];
     const splitExport = await assembleHandoff({ ...data, rows: splitRows,
-      inventory: { ...inventory, total: 1,
-        counts: { observed_unmapped: 1, superseded: 1 } } });
-    assert.equal(splitExport.inventory.total, 1);
-    assert.equal(splitExport.inventory.recordsTotal, 2);
+      inventory: { ...inventory, total: 2,
+        counts: { observed_unmapped: 2, superseded: 1 } } });
+    assert.equal(splitExport.inventory.total, 2);
+    assert.equal(splitExport.inventory.recordsTotal, 3);
+    assert.equal(splitExport.audit.caseLineage.splitCount, 1);
+    assert.deepEqual(splitExport.audit.caseLineage.invalidSplitRecords, []);
+    assert.deepEqual(splitExport.audit.caseLineage.missingSplitRecords, []);
     assert.equal(splitExport.inventory.cases.find((item) =>
       item.id === 'coverage_case:disc_entry').supersededBy,
       'quest_case_split:split_fixture');
     assert.equal(splitExport.inventory.cases.find((item) =>
-      item.id === 'coverage_case:disc_child').derivedFrom,
+      item.id === 'coverage_case:disc_child_one').derivedFrom,
       'coverage_case:disc_entry');
     assert.equal(result.inventory.cases[0].label, 'Location for [email]');
     assert.equal(result.observations[0].routeKey, '/profile?tab=location');
