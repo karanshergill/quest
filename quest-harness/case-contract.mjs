@@ -35,6 +35,60 @@ function safeText(value, label, min, max) {
   }
   return value.trim();
 }
+// Only literal accessible names from a SHA-verified, redacted snapshot may be suggested.
+// A narrow UI vocabulary excludes names, free-form content, values, and arbitrary page text.
+const GENERIC_UI_WORDS = new Set([
+  'a', 'about', 'account', 'accounts', 'add', 'all', 'application', 'applications',
+  'applied', 'apply', 'assessment', 'assessments', 'available', 'availability',
+  'back', 'basic', 'browse', 'candidate', 'candidates', 'change', 'close',
+  'companies', 'company', 'complete', 'completed', 'continue', 'create', 'current',
+  'dashboard', 'detail', 'details', 'download', 'edit', 'education', 'email',
+  'experience', 'explore', 'filter', 'filters', 'find', 'form', 'general', 'get',
+  'go', 'help', 'home', 'in', 'information', 'interview', 'interviews', 'job',
+  'jobs', 'list', 'log', 'login', 'manage', 'menu', 'message', 'messages', 'more',
+  'my', 'new', 'next', 'notification', 'notifications', 'of', 'on', 'open',
+  'opportunities', 'opportunity', 'overview', 'page', 'preferences', 'profile',
+  'progress', 'project', 'projects', 'recent', 'remove', 'result', 'results',
+  'resume', 'role', 'roles', 'save', 'saved', 'search', 'see', 'select', 'settings',
+  'sign', 'skills', 'start', 'status', 'step', 'submit', 'support', 'the', 'to',
+  'update', 'upload', 'view', 'work', 'your',
+]);
+function genericUiLabel(value) {
+  if (value.length < 12 || value.length > 160 || /\d|[<>{}[\]\\/@]/.test(value) ||
+      /\[(?:email|phone|token|long value)\]/i.test(value) ||
+      redacted(value) !== value.trim()) return false;
+  const words = value.toLowerCase().match(/[a-z]+/g) ?? [];
+  return words.length >= 2 && words.length <= 12 &&
+    words.every((word) => GENERIC_UI_WORDS.has(word));
+}
+/** Return an exact visible label or null; the verified snapshot itself is the authority. */
+export function suggestVerifiedVisibleQuote(snapshot, stateName) {
+  if (typeof snapshot !== 'string') return null;
+  if (typeof stateName === 'string' && stateName.length >= 12 &&
+      stateName.length <= 160 && redacted(stateName) === stateName &&
+      snapshot.toLowerCase().includes(stateName.toLowerCase())) return stateName;
+  const candidates = [];
+  for (const line of snapshot.split('\n')) {
+    const match = line.match(/^\s*-\s*(heading|dialog|tab|button|link)\s+"([^"\n]+)"/i);
+    if (!match || !genericUiLabel(match[2])) continue;
+    candidates.push({ quote: match[2], rank: {
+      heading: 0, dialog: 1, tab: 2, button: 3, link: 4,
+    }[match[1].toLowerCase()] });
+  }
+  candidates.sort((a, b) => a.rank - b.rank);
+  return candidates[0]?.quote ?? null;
+}
+function claimInspectionReason(error) {
+  const message = String(error?.message ?? '');
+  if (/(?:HTTP \d{3}|rejected reviewer query|fetch failed|E(?:CONN|TIMEDOUT|HOST|PIPE)|network|timeout)/i.test(message)) {
+    return 'inspection_unavailable';
+  }
+  if (/(?:sha-256|digest|artifact|manifest|receipt|capture|\bfile\b)/i.test(message)) {
+    return 'artifact_or_receipt_unverified';
+  }
+  return 'structural_review_incomplete';
+}
+
 function configFor(raw) {
   for (const key of ['applicationId', 'contextId', 'scopeId']) {
     if (!SIMPLE.test(raw[key] ?? '')) throw new Error('Invalid ' + key);
@@ -244,24 +298,38 @@ export async function readCaseContractInputs(raw, caseSourceId, {
   }
   const claimIds = sorted(new Set(edges.map((edge) => id(edge.in)).filter((value) => CLAIM.test(value))));
   if (claimIds.length > 32) blockers.push('too_many_direct_claims');
-  const reviews = new Map();
+  const reviews = new Map(), claimInspectionIssues = [];
   for (const claimId of claimIds.slice(0, 32)) {
     try { reviews.set(claimId, await inspectClaim(config, claimId)); }
-    catch { blockers.push('claim_artifacts_or_receipt_unverified:' + claimId); }
+    catch (error) {
+      const reason = claimInspectionReason(error);
+      claimInspectionIssues.push({ claimId, reason });
+      blockers.push(({
+        artifact_or_receipt_unverified: 'claim_artifacts_or_receipt_unverified',
+        structural_review_incomplete: 'claim_structure_unverified',
+        inspection_unavailable: 'claim_inspection_unavailable',
+      })[reason] + ':' + claimId);
+    }
   }
+  const failedClaimSupports = (evidenceId, kind) => edges.some((edge) =>
+    id(edge.out) === evidenceId &&
+    claimInspectionIssues.some((issue) => issue.claimId === id(edge.in) &&
+      issue.claimId.startsWith('claim:map_' + kind + '_')));
   const states = observationIds.map((observationId) => {
     const matches = [...reviews].filter(([, review]) =>
       review.kind === 'presence' && same(review.evidenceIds, [observationId]));
-    if (matches.length !== 1) blockers.push(
+    if (matches.length !== 1 && (matches.length ||
+        !failedClaimSupports(observationId, 'presence'))) blockers.push(
       (matches.length ? 'ambiguous_presence_claim:' : 'missing_direct_presence_claim:') + observationId);
     const [claimId, review] = matches[0] ?? [];
     const stateId = review?.coveredIds.find((value) => value.startsWith('ui_state:')) ?? null;
     const name = review?.definitions.find((value) => value.id === stateId)?.name ?? null;
     const snapshot = review?.previews[0]?.snapshot ?? '';
-    const suggestedQuote = name && name.length >= 12 && name.length <= 160 &&
-      redacted(name) === name && snapshot.toLowerCase().includes(name.toLowerCase()) ?
-      name : null;
-    if (!suggestedQuote) blockers.push('verified_visible_quote_unavailable:' + observationId);
+    const suggestedQuote = review ?
+      suggestVerifiedVisibleQuote(snapshot, name) : null;
+    if (review && !suggestedQuote) {
+      blockers.push('verified_visible_quote_unavailable:' + observationId);
+    }
     return { observationId, stateId, claimId: claimId ?? null,
       stateName: name, suggestedQuote,
       snapshotSha256: review?.previews[0]?.snapshotSha256 ?? null,
@@ -275,7 +343,8 @@ export async function readCaseContractInputs(raw, caseSourceId, {
     const matches = [...reviews].filter(([, review]) =>
       review.kind === 'navigation' && review.action?.evidenceId === interactionId &&
       same(review.evidenceIds, [beforeObservationId, interactionId, afterObservationId]));
-    if (matches.length !== 1) blockers.push(
+    if (matches.length !== 1 && (matches.length ||
+        !failedClaimSupports(interactionId, 'transition'))) blockers.push(
       (matches.length ? 'ambiguous_action_claim:' : 'missing_direct_action_claim:') + interactionId);
     const [claimId, review] = matches[0] ?? [];
     const actionId = review?.coveredIds.find((value) => value.startsWith('action:')) ?? null;
@@ -316,6 +385,7 @@ export async function readCaseContractInputs(raw, caseSourceId, {
       actions: interactionIds.length }, states, actions,
     suggestedOrder: { observationIds: orderedStates, interactionIds: orderedActions },
     proposalFeasible: blockers.length === 0, blockers: [...new Set(blockers)],
+    claimInspectionIssues,
     note: 'Definitions and suggested quotes are evidence pointers, not reviewed assertions; do not omit case evidence' };
 }
 
