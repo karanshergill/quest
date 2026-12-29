@@ -186,7 +186,7 @@ export async function runCaseReviewGoal(config, {
   readQueue = readPresenceCaseQueue, reviewerExtensionsForJob,
   reviewMode = 'presence',
 } = {}) {
-  if (!['presence', 'contract'].includes(reviewMode)) throw new Error('Unknown case review mode');
+  if (!['presence', 'contract', 'split'].includes(reviewMode)) throw new Error('Unknown case review mode');
   const goalInput = config.goal ?? { domains: config.domains };
   const scoped = validateGoal(goalInput, undefined);
   if (!config.surreal || !path.isAbsolute(config.browser?.evidenceRoot ?? '')) {
