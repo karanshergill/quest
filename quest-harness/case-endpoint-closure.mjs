@@ -80,10 +80,19 @@ function date(value) {
 function exactOrigin(value, origin) {
   if (new URL(value).origin !== origin) throw new Error('Evidence URL is outside exact origin');
 }
+export function artifactMetadataIssue(row) {
+  if (!ARTIFACT.test(id(row?.id))) return 'artifact_id_invalid';
+  if (row.source !== 'app_explorer') return 'artifact_source_mismatch';
+  if (row.availability !== 'available') return 'artifact_unavailable';
+  if (!SHA.test(row.sha256 ?? '')) return 'artifact_digest_metadata_invalid';
+  if (!path.isAbsolute(row.reference ?? '')) return 'artifact_reference_not_absolute';
+  return null;
+}
 async function verifiedBytes(root, row) {
-  if (!ARTIFACT.test(id(row?.id)) || !SHA.test(row?.sha256 ?? '') ||
-      !path.isAbsolute(row?.reference ?? '') || row.source !== 'app_explorer' ||
-      row.availability !== 'available') throw new Error('Unverified artifact metadata');
+  const issue = artifactMetadataIssue(row);
+  if (issue) throw Object.assign(new Error('Unverified artifact metadata'), {
+    endpointCode: issue,
+  });
   const file = path.resolve(row.reference);
   const info = await lstat(file);
   if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_ASSET) {
@@ -356,6 +365,9 @@ export function endpointEvidenceGuards(proof) {
 
 /** A finite, aggregate-safe vocabulary; never report raw error messages or paths. */
 export function endpointBlockerCode(error) {
+  if (['artifact_id_invalid', 'artifact_source_mismatch', 'artifact_unavailable',
+    'artifact_digest_metadata_invalid', 'artifact_reference_not_absolute']
+    .includes(error?.endpointCode)) return error.endpointCode;
   if (['ENOENT', 'EACCES', 'ENOTDIR'].includes(error?.code)) return 'local_evidence_unavailable';
   const codes = new Map([
     ['Evidence lacks a bounded mapper job/source ID', 'source_id_invalid'],
