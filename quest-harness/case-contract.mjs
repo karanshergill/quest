@@ -64,9 +64,8 @@ function genericUiLabel(value) {
 /** Return an exact visible label or null; the verified snapshot itself is the authority. */
 export function suggestVerifiedVisibleQuote(snapshot, stateName) {
   if (typeof snapshot !== 'string') return null;
-  if (typeof stateName === 'string' && stateName.length >= 12 &&
-      stateName.length <= 160 && redacted(stateName) === stateName &&
-      snapshot.toLowerCase().includes(stateName.toLowerCase())) return stateName;
+  if (typeof stateName === 'string' && genericUiLabel(stateName) &&
+      snapshot.includes(stateName)) return stateName;
   const candidates = [];
   for (const line of snapshot.split('\n')) {
     const match = line.match(/^\s*-\s*(heading|dialog|tab|button|link)\s+"([^"\n]+)"/i);
