@@ -21,7 +21,10 @@ function fixture() {
           'interaction_occurrence:open'], mapRecords: [] }],
       frontier: { controls: { status: 'verified_leads', routeCount: 1,
         observationsScanned: 2, observationsVerified: 2,
-        ambiguousInteractionCount: 1, unparsedCaptureCount: 0, truncated: true,
+        ambiguousInteractionCount: 1, attributedAttemptCount: 1,
+        unattributedAttemptCount: 1,
+        unattributedInteractions: [{ evidenceId: 'interaction_occurrence:legacy', routeKey: '/home' }],
+        unparsedCaptureCount: 0, truncated: true,
         sourceTruncated: true, sourceWindow: { observationLimit: 160,
           observationsOmittedAtLeast: 18, interactionLimit: 160,
           interactionsOmittedAtLeast: 0 }, newerEvidenceDeferred: null,
@@ -32,9 +35,12 @@ function fixture() {
             endpointEvidenceIds: ['ui_observation:old'],
             reason: 'endpoint_outside_verified_window' }] },
         failures: { count: 0 }, routes: [{ key: '/home', controlCount: 14,
-          controlsTruncated: true, controls: [{ key: 'a'.repeat(20),
+          controlsTruncated: true, attributedAttemptCount: 1,
+          unattributedAttemptCount: 1, controls: [{ key: 'a'.repeat(20),
             role: 'button', label: 'Private person secret@example.com',
-            riskHint: 'unknown_effect', evidenceIds: ['ui_observation:first'] }] }] } },
+            riskHint: 'unknown_effect', evidenceIds: ['ui_observation:first'],
+             attemptedReceiptCount: 1,
+             attemptedReceiptEvidenceIds: ['interaction_occurrence:open'] }] }] } },
     },
     definitions: { features: [], screens: [], states: [], actions: [] },
     graph: { instanceOf: [], hasScreen: [], offers: [], leadsTo: [] },
@@ -66,6 +72,10 @@ test('human report traces scoped cases and leads without private labels or raw c
   assert.match(report, /home\.amendments-empty/);
   assert.match(report, /\/profile\?tab=resume/);
   assert.match(report, /unknown_effect/);
+  assert.match(report, /Actions attributed to a visible control \\| 1/);
+  assert.match(report, /Actions without a provable control match \\| 1/);
+  assert.match(report, /interaction_occurrence:legacy \\| \\/home/);
+  assert.match(report, /Action receipts \\| Receipt IDs/);
   assert.match(report, /Frontier truncated: yes/);
   assert.match(report, /Observations omitted at least \\| 18/);
   assert.match(report, /Observed states absent from verified control leads \\| 1/);
