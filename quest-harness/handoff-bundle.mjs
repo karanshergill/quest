@@ -391,6 +391,15 @@ export function traceBundleRecord(review, recordId) {
     status: caseItem?.status ?? claim.standing,
     evidence, linkedClaims, covers: claim?.covers ?? [],
     mapRecords: caseItem?.mapRecords ?? [],
+    contracts: caseItem ? (data.caseContracts ?? [])
+      .filter((item) => item.caseId === caseItem.id)
+      .map((item) => ({ id: item.id, proposalSha256: item.proposalSha256,
+        statePath: item.statePath, actionPath: item.actionPath,
+        evidenceRefs: item.evidenceRefs, claimRefs: item.claimRefs,
+        reviews: (data.caseContractReviews ?? [])
+          .filter((decision) => decision.contractId === item.id)
+          .map((decision) => ({ id: decision.id, outcome: decision.outcome,
+            evidenceRefs: decision.evidenceRefs, verificationIssue: decision.verificationIssue })) })) : [],
     lineage: caseItem ? { sourceId: caseItem.sourceId,
       derivedFrom: caseItem.derivedFrom ?? null,
       supersededBy: caseItem.supersededBy ?? null,
@@ -411,6 +420,10 @@ export function bundleRecordIndex(review) {
         evidenceCount: item.evidenceRefs?.length ?? 0 })),
     claims: (data.claims ?? []).map((item) =>
       ({ id: item.id, standing: item.standing, evidenceCount: item.evidenceRefs?.length ?? 0 })),
+    contracts: (data.caseContracts ?? []).map((item) =>
+      ({ id: item.id, caseId: item.caseId, evidenceCount: item.evidenceRefs?.length ?? 0,
+        reviewOutcome: (data.caseContractReviews ?? []).find((decision) =>
+          decision.contractId === item.id)?.outcome ?? 'pending' })),
     completeness: 'not asserted' };
 }
 
