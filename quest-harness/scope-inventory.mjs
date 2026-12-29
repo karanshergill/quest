@@ -265,7 +265,7 @@ export async function readScopeInventory(rawConfig) {
   if (!appExists || !scopeExists || !contextExists) {
     return { application, scope, context, bootstrapNeeded: true,
       bootstrapReason: !appExists ? 'application_missing' : !scopeExists ? 'scope_missing' : 'context_missing',
-      total: 0, counts: { reconciled: 0, observed_unmapped: 0, unvisited: 0, blocked: 0, excluded: 0 },
+      total: 0, recordsTotal: 0, counts: { reconciled: 0, observed_unmapped: 0, unvisited: 0, blocked: 0, excluded: 0, superseded: 0 },
       cases: [], coverage: { ready: false, total: 0 }, gaps: { number: null, sample: [], more: false },
       checkMap: { number: null, rulesChecked: null },
       claimStanding: { basis: 'claims supporting inventoried case evidence', active: 0,
@@ -274,7 +274,7 @@ export async function readScopeInventory(rawConfig) {
       frontier: emptyFrontier() };
   }
   const [caseRows, coverage, gaps, check] = await sql(config, [
-    `SELECT id, source_id, area, label, context, status, observed_context, evidence_refs FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id LIMIT 1001`,
+    `SELECT id, source_id, area, label, context, status, observed_context, derived_from, superseded_by, contract_ref, evidence_refs FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id LIMIT 1001`,
     `RETURN fn::coverage_report(${application}, ${scope})`,
     `RETURN fn::list_mapping_gaps(${application}, NONE, { scope: ${scope}, parts: ["gaps"], records: 20 })`,
     `RETURN fn::check_map(NONE, { scope: ${scope} })`,
@@ -286,9 +286,13 @@ export async function readScopeInventory(rawConfig) {
     id: idText(item.id), sourceId: label(item.source_id, 160), area: label(item.area, 100),
     label: label(item.label), context: label(item.context, 100),
     status: label(item.status, 40), observedContext: item.observed_context ? idText(item.observed_context) : null,
+    derivedFrom: item.derived_from ? idText(item.derived_from) : null,
+    supersededBy: item.superseded_by ? idText(item.superseded_by) : null,
+    contractRef: item.contract_ref ? idText(item.contract_ref) : null,
     evidenceCount: Array.isArray(item.evidence_refs) ? item.evidence_refs.length : 0,
   }));
-  const counts = Object.fromEntries(['reconciled', 'observed_unmapped', 'unvisited', 'blocked', 'excluded']
+  const activeCaseRows = caseRows.filter((item) => item.status !== 'superseded');
+  const counts = Object.fromEntries(['reconciled', 'observed_unmapped', 'unvisited', 'blocked', 'excluded', 'superseded']
     .map((status) => [status, cases.filter((item) => item.status === status).length]));
   const evidenceIds = [...new Set(caseRows.flatMap((item) => item.evidence_refs ?? []).map(idText))];
   if (evidenceIds.length > 1000 || evidenceIds.some((id) => !EVIDENCE_ID.test(id))) {
@@ -316,17 +320,20 @@ export async function readScopeInventory(rawConfig) {
     const standing = claim.standing;
     claimStanding[['active', 'candidate', 'disputed', 'withdrawn'].includes(standing) ? standing : 'other']++;
   }
-  const frontier = await readFrontier(config, context, caseRows, evidenceIds);
+  const frontier = await readFrontier(config, context, activeCaseRows, evidenceIds);
   const coverageReport = first(coverage);
   const gapReport = first(gaps);
   const checkReport = first(check);
   return {
     application, scope, context, bootstrapNeeded: cases.length === 0,
     bootstrapReason: cases.length === 0 ? 'inventory_empty' : null,
-    total: cases.length, counts, cases,
+    total: activeCaseRows.length, recordsTotal: cases.length, counts, cases,
     coverage: {
       ready: Boolean(coverageReport?.db_ready ?? coverageReport?.coverage_ready ?? coverageReport?.ready),
-      total: typeof coverageReport?.total === 'number' ? coverageReport.total : cases.length,
+      total: typeof coverageReport?.total === 'number' ? coverageReport.total : activeCaseRows.length,
+      recordsTotal: typeof coverageReport?.total_records === 'number' ? coverageReport.total_records : cases.length,
+      invalidSupersessionCount: Array.isArray(coverageReport?.invalid_supersession) ?
+        coverageReport.invalid_supersession.length : null,
     },
     gaps: { number: typeof gapReport?.number === 'number' ? gapReport.number : null,
       sample: Array.isArray(gapReport?.gaps) ? gapReport.gaps.slice(0, 20).map((gap) => ({
