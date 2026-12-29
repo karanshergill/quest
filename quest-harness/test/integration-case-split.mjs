@@ -96,6 +96,12 @@ try {
   assert.equal(queue.eligible.some((row) => row.caseSourceId === 'fixture.aggregate'), true);
   const reviewConfig = { ...config, reviewJobId: 'quest_' + 'a'.repeat(24) +
     '.case_' + 'b'.repeat(20), delegatedParentSourceId: 'fixture.aggregate' };
+  const firstScreenshot = path.join(jobDir, 'state-1.png');
+  await writeFile(firstScreenshot, Buffer.from('tampered fixture capture'));
+  const tampered = await inspectCaseSplit(reviewConfig, 'fixture.aggregate');
+  assert.equal(tampered.eligible, false);
+  assert.match(tampered.blockers.join(' '), /SHA-256/);
+  await writeFile(firstScreenshot, Buffer.from('fixture screenshot 1'));
   const inspected = await inspectCaseSplit(reviewConfig, 'fixture.aggregate');
   assert.equal(inspected.eligible, true, JSON.stringify(inspected.blockers));
   assert.equal(inspected.verifiedArtifactCount, 6);
