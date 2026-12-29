@@ -1,6 +1,6 @@
 # Case endpoint closure
 
-`node case-endpoint-closure-cli.mjs --domains host.example[,other.example]` scans an existing exact domain scope. The operator supplies domains only. It processes at most 100 open cases per domain in one pass and refuses a larger queue rather than silently truncating it.
+`node case-endpoint-closure-cli.mjs --domains host.example[,other.example]` scans an existing exact domain scope. Add `--inspect` for a read-only verification pass. The operator supplies domains only. It processes at most 100 open cases per domain in one pass and refuses a larger queue rather than silently truncating it. Output reports aggregate static blocker codes without case IDs, artifact paths, URLs, or snapshots.
 
 For each case with a recorded interaction, the tool verifies the same application and observation context, recorded before/after observations, the mapper session, the direct live transition claim, captured screenshot and accessibility snapshot SHA-256 values and manifests, and the performed action receipt. It adds only missing endpoint observation IDs. It does not navigate, perform a new action, accept a claim, split a case, propose a contract, reconcile coverage, or assert a business outcome.
 
