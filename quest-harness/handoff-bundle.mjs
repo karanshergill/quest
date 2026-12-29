@@ -119,7 +119,7 @@ function guide(handoff, manifest) {
     'Use `node handoff-bundle.mjs verify --bundle /private/review.bundle.gz` on a machine with this repository. It needs no browser or database.',
     'Use `node handoff-bundle.mjs report --bundle /private/review.bundle.gz` for the redacted map.',
     'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id claim:ID` to follow case or claim evidence to artifact IDs.',
-    'Use `node handoff-bundle.mjs controls --bundle /private/review.bundle.gz` for every indexed control, attempted receipt IDs and explicit omissions. The JSON has no control labels.'
+    'Use `node handoff-bundle.mjs controls --bundle /private/review.bundle.gz` for every indexed control, attempted receipt IDs and explicit omissions. The JSON has no control labels.',
     'Use `node handoff-bundle.mjs extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture` to inspect one raw file.',
     '',
     'The archive contains private screenshots, snapshots, and receipts. Keep it local with restricted file access. The role outline contains role counts only; it does not remove sensitive text from raw captures.',
