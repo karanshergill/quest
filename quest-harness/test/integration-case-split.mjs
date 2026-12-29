@@ -141,9 +141,11 @@ try {
   await assert.rejects(recordCaseSplit(reviewConfig, {
     ...input, reviewedEvidenceIds: evidenceIds.slice(1),
   }), /complete verified parent evidence/);
+  const unassignedObservation = captures.map((row) => row.observation)
+    .find((value) => !children[0].observationIds.includes(value));
   await assert.rejects(recordCaseSplit(reviewConfig, {
-    ...input, children: [children[0], { kind: 'path', label: 'Observed fixture state three',
-      observationIds: [captures[2].observation], interactionIds: [], evidenceIds: [] }],
+    ...input, children: [children[0], { kind: 'path', label: 'Observed other fixture state',
+      observationIds: [unassignedObservation], interactionIds: [], evidenceIds: [] }],
   }), /account for every parent evidence/);
   const result = await recordCaseSplit(reviewConfig, input);
   assert.equal(result.status, 'split');
