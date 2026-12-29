@@ -86,7 +86,11 @@ function claimInspectionReason(error) {
   if (/(?:sha-256|digest|artifact|manifest|receipt|capture|\bfile\b)/i.test(message)) {
     return 'artifact_or_receipt_unverified';
   }
-  return 'structural_review_incomplete';
+  if (/^(?:Only \d+\/\d+ direct supports|Claim |Reviewer context|Coverage inventory|Evidence records|Evidence belongs|Navigation is not|Navigation evidence|Navigation definition|Navigation states|Presence classification)/i.test(message)) {
+    return 'structural_review_incomplete';
+  }
+  // Unknown failures may be transient. Never reinterpret them as missing proof.
+  return 'inspection_unavailable';
 }
 
 function configFor(raw) {
