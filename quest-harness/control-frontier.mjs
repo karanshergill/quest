@@ -260,9 +260,12 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
       ...item, attemptedReceiptCount: item.attemptedReceiptEvidenceIds?.length ?? 0,
       attemptedReceiptEvidenceIds: (item.attemptedReceiptEvidenceIds ?? []).slice().sort(),
     }));
-    const controlsFingerprint = hash(JSON.stringify(allControls.map((item) =>
-      [item.key, [...item.evidenceIds].sort(),
-        [...(item.attemptedReceiptEvidenceIds ?? [])].sort()])));
+    const controlsFingerprint = hash(JSON.stringify({
+      controls: allControls.map((item) =>
+        [item.key, [...item.evidenceIds].sort(),
+          [...(item.attemptedReceiptEvidenceIds ?? [])].sort()]),
+      unattributedInteractionEvidenceIds: route.unattributedInteractionEvidenceIds.slice().sort(),
+    }));
     return {
       key: route.key, observationIds: route.observationIds.sort(),
       controls, controlCount: allControls.length, controlsFingerprint,
