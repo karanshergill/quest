@@ -82,3 +82,16 @@ test('state keys never expose private route segments or arbitrary URL values', a
   assert.equal(JSON.stringify(page).includes('email='), false);
   assert.equal(JSON.stringify(page).includes('else.example'), false);
 });
+
+test('superseded parent links do not represent active case coverage', async () => {
+  const page = await readRecordedStatePage(base, 'fixture.example', 'start', {
+    ...opts,
+    readCaseRows: async () => [
+      { source_id: 'parent.aggregate', status: 'superseded',
+        evidence_refs: ['ui_observation:map_000'] },
+      { source_id: 'derived.first', status: 'observed_unmapped',
+        evidence_refs: ['ui_observation:map_000'] },
+    ],
+  });
+  assert.deepEqual(page.states[0].caseSourceIds, ['derived.first']);
+});
