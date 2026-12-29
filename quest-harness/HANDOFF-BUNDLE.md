@@ -26,6 +26,15 @@ To read the safe report without the original directory:
 node handoff-bundle.mjs report --bundle /private/review.bundle.gz
 ```
 
+For an offline reviewer, list case and claim IDs, then trace one ID through
+its evidence and exact capture artifact IDs. The trace omits labels and raw
+page text, and includes before and after captures for an interaction:
+
+```sh
+node handoff-bundle.mjs index --bundle /private/review.bundle.gz
+node handoff-bundle.mjs trace --bundle /private/review.bundle.gz --id claim:ID
+```
+
 To inspect one exact raw capture, extract it to a private path. Extraction
 requires a handoff artifact ID and creates a `0600` file without overwriting
 an existing path:

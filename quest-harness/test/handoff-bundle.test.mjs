@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { createHandoffBundle, verifyHandoffBundle } from '../handoff-bundle.mjs';
+import { createHandoffBundle, verifyHandoffBundle, traceBundleRecord,
+  bundleRecordIndex } from '../handoff-bundle.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const at = '2026-01-01T00:00:00.000Z';
@@ -87,6 +88,11 @@ test('blind reviewer verifies exact captures, graph, boundaries, and uncertainty
     assert.equal(review.handoff.boundary.otherRoles, 'not observed');
     assert.deepEqual(Buffer.from(review.assets.get('artifact:tree').bytes, 'base64'), fx.snapshot);
     assert.deepEqual(review.manifest.roleOutlines[0].roles, { button: 1, link: 1 });
+    assert.equal(bundleRecordIndex(review).claims[0].id, 'claim:presence');
+    const trace = traceBundleRecord(review, 'claim:presence');
+    assert.equal(trace.evidence[0].captures[1].artifactId, 'artifact:tree');
+    assert.equal(trace.status, 'candidate');
+    assert.throws(() => traceBundleRecord(review, 'claim:missing'), /Unknown/);
     assert.doesNotMatch(review.report, /Private person|secret@example\.com/);
     assert.match(review.report, /Coverage is not asserted/);
     const original = JSON.parse(gunzipSync(await readFile(fx.destination)).toString('utf8'));

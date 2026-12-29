@@ -115,6 +115,7 @@ function guide(handoff, manifest) {
     'The index, human report, graph relations, case statuses, claim standing, review decisions, open gaps, and exact capture files are inside this bundle.',
     'Use `node handoff-bundle.mjs verify --bundle /private/review.bundle.gz` on a machine with this repository. It needs no browser or database.',
     'Use `node handoff-bundle.mjs report --bundle /private/review.bundle.gz` for the redacted map.',
+    'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id claim:ID` to follow case or claim evidence to artifact IDs.',
     'Use `node handoff-bundle.mjs extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture` to inspect one raw file.',
     '',
     'The archive contains private screenshots, snapshots, and receipts. Keep it local with restricted file access. The role outline contains role counts only; it does not remove sensitive text from raw captures.',
@@ -344,6 +345,54 @@ export async function verifyHandoffBundle(filename) {
   return { manifest, handoff, report, assets: assetsById };
 }
 
+/** Safe ID-level path from a case or claim to exact capture files. */
+export function traceBundleRecord(review, recordId) {
+  if (!RECORD.test(recordId ?? '')) fail('Expected a case or claim record ID');
+  const data = review.handoff;
+  const caseItem = (data.inventory?.cases ?? []).find((item) => item.id === recordId);
+  const claim = (data.claims ?? []).find((item) => item.id === recordId);
+  if (Boolean(caseItem) === Boolean(claim)) fail('Unknown or ambiguous case/claim ID');
+  const evidenceRefs = caseItem?.evidenceRefs ?? claim.evidenceRefs;
+  const captureRefs = (id) => (data.captures ?? []).filter((edge) => edge.in === id).map((edge) => {
+    const artifact = (data.artifacts ?? []).find((item) => item.id === edge.out);
+    return { position: edge.position, artifactId: edge.out,
+      relativePath: artifact?.relativePath ?? null, sha256: artifact?.expectedSha256 ?? null };
+  });
+  const evidence = evidenceRefs.map((id) => {
+    const observation = (data.observations ?? []).find((item) => item.id === id);
+    const interaction = (data.interactions ?? []).find((item) => item.id === id);
+    const endpoints = interaction ? [interaction.before, interaction.after].map((endpointId) => {
+      const endpoint = (data.observations ?? []).find((item) => item.id === endpointId);
+      return { id: endpointId, routeKey: endpoint?.routeKey ?? null,
+        captures: captureRefs(endpointId) };
+    }) : [];
+    return { id, kind: observation ? 'observation' : interaction ? 'interaction' : 'missing',
+      routeKey: observation?.routeKey ?? null,
+      before: interaction?.before ?? null, after: interaction?.after ?? null,
+      captures: captureRefs(id), endpoints };
+  });
+  const linkedClaims = caseItem ? (data.claims ?? [])
+    .filter((item) => item.evidenceRefs?.some((id) => evidenceRefs.includes(id)))
+    .map((item) => ({ id: item.id, standing: item.standing, evidenceRefs: item.evidenceRefs })) : [];
+  return { domain: data.domain, scope: data.scope, id: recordId,
+    kind: caseItem ? 'case' : 'claim',
+    status: caseItem?.status ?? claim.standing,
+    evidence, linkedClaims, covers: claim?.covers ?? [],
+    mapRecords: caseItem?.mapRecords ?? [],
+    boundaries: data.boundary,
+    completeness: 'not asserted' };
+}
+
+export function bundleRecordIndex(review) {
+  const data = review.handoff;
+  return { domain: data.domain, scope: data.scope,
+    cases: (data.inventory?.cases ?? []).map((item) =>
+      ({ id: item.id, status: item.status, evidenceCount: item.evidenceRefs?.length ?? 0 })),
+    claims: (data.claims ?? []).map((item) =>
+      ({ id: item.id, standing: item.standing, evidenceCount: item.evidenceRefs?.length ?? 0 })),
+    completeness: 'not asserted' };
+}
+
 function argsOf(argv, expected) {
   const args = {};
   for (let i = 0; i < argv.length; i += 2) {
@@ -365,16 +414,21 @@ async function main() {
     process.stdout.write(JSON.stringify({ destination: result.destination, bytes: result.bytes,
       artifactCount: result.manifest.artifactCount, sidecarCount: result.manifest.sidecarCount,
       fingerprintSha256: result.manifest.handoffFingerprintSha256 }) + '\n');
-  } else if (command === 'verify' || command === 'report') {
+  } else if (command === 'verify' || command === 'report' || command === 'index') {
     const args = argsOf(argv, ['--bundle']);
     const result = await verifyHandoffBundle(args['--bundle']);
     if (command === 'report') process.stdout.write(result.report);
+    else if (command === 'index') process.stdout.write(JSON.stringify(bundleRecordIndex(result), null, 2) + '\n');
     else process.stdout.write(JSON.stringify({ domain: result.manifest.domain,
       scope: result.manifest.scope, artifactCount: result.manifest.artifactCount,
       sidecarCount: result.manifest.sidecarCount,
       sidecarsUnavailable: result.manifest.sidecarsUnavailable.length,
       handoffFingerprintSha256: result.manifest.handoffFingerprintSha256,
       completeness: result.manifest.completeness }) + '\n');
+  } else if (command === 'trace') {
+    const args = argsOf(argv, ['--bundle', '--id']);
+    const result = await verifyHandoffBundle(args['--bundle']);
+    process.stdout.write(JSON.stringify(traceBundleRecord(result, args['--id']), null, 2) + '\n');
   } else if (command === 'extract') {
     const args = argsOf(argv, ['--bundle', '--artifact', '--out']);
     const result = await verifyHandoffBundle(args['--bundle']);
@@ -387,7 +441,7 @@ async function main() {
     finally { await file.close(); }
     process.stdout.write(JSON.stringify({ destination: target, sha256: item.sha256 }) + '\n');
   } else {
-    fail('Usage: node handoff-bundle.mjs create --domain exact.example --handoff /private/handoff.json --evidence-root /private/evidence --out /private/review.bundle.gz | verify --bundle /private/review.bundle.gz | report --bundle /private/review.bundle.gz | extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture');
+    fail('Usage: node handoff-bundle.mjs create --domain exact.example --handoff /private/handoff.json --evidence-root /private/evidence --out /private/review.bundle.gz | verify|report|index --bundle /private/review.bundle.gz | trace --bundle /private/review.bundle.gz --id claim:ID | extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture');
   }
 }
 
