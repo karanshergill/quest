@@ -23,6 +23,7 @@ import { createTransitionExtension } from "./mapper-transition.mjs";
 import { createCaseProgressExtension } from "./mapper-case.mjs";
 import { createCaseContractProposalExtension } from "./case-contract.mjs";
 import { createGoalInventoryExtension, readScopeInventory } from "./scope-inventory.mjs";
+import { createGoalStatePageExtension, readRecordedStatePage, readRecordedState } from "./state-page.mjs";
 import { createDynamicMapperExtension, MapperJobDoc } from "./mapper-dynamic.mjs";
 import { createBootstrapExtension, resolveDomainScope } from "./mapper-bootstrap.mjs";
 import { createClaimReviewerExtension } from "./mapper-review.mjs";
@@ -43,7 +44,11 @@ First call inspect_mapping_scope. If the inventory is absent, delegate a discove
 with an empty case queue and empty focusKeys to bootstrap it from browser evidence,
 then inspect again. The inventory is not a complete denominator by itself. Inspect the
 frontier: distinct observed route and tab states, which have linked case evidence,
-and unlinked observations and interactions. Choose up to three focusKeys from that
+and unlinked observations and interactions. If moreStates is true, call
+inspect_state_page for that domain with pageToken=start and follow each nextCursor
+to inspect all recorded route and tab keys in the frozen snapshot. Newer captures
+are deferred until the next page sequence. A source_incomplete page is an
+explicit coverage blocker, never an empty frontier. Choose up to three focusKeys from that
 read-only frontier for each delegated slice; the mapper must independently revisit
 and capture them. Use an empty case queue for discovery of states or action branches
 that lack a specific case, or bounded caseIds to revisit existing cases. Always pass
@@ -285,7 +290,7 @@ export function validateGoal(goal, browser, surreal = {}, runId) {
 
 /** Root's only write-capable path is task-owned delegation to a child mapper. */
 export function createGoalCoordinatorExtension({
-  goal, inventoryReader, scopeForDomain, mapperExtension, mapperModel,
+  goal, inventoryReader, scopeForDomain, mapperExtension, mapperModel, stateReader,
   mapperInstructions = MAPPER_INSTRUCTIONS, mapperMaxTurns = 50,
   maxCasesPerSlice = 4, maxFocusStatesPerSlice = 3,
 }) {
@@ -310,8 +315,15 @@ export function createGoalCoordinatorExtension({
       for (const id of args.caseIds) if (!known.has(id)) throw new Error(`Case ${id} is absent from this scope`);
       const states = new Map((inventory.frontier?.states ?? []).map((item) => [item.key, item]));
       for (const key of args.focusKeys) {
-        if (!key.startsWith('/') || key.startsWith('//') || key.length > 200 || !states.has(key)) {
-          throw new Error(`Focus ${key} is absent from this domain's safe evidence frontier`);
+        if (!key.startsWith('/') || key.startsWith('//') || key.length > 200) {
+          throw new Error('Invalid scoped focus state key');
+        }
+        if (stateReader) {
+          const observed = await stateReader(args.domain, key);
+          if (!observed) throw new Error('Focus is absent from current scoped observations');
+          states.set(key, observed);
+        } else if (!states.has(key)) {
+          throw new Error('Focus is absent from this domain evidence frontier');
         }
       }
       const focusStates = args.focusKeys.map((key) => {
@@ -373,7 +385,7 @@ export function createGoalCoordinatorExtension({
 
 /** Root reads verified cursor pages and dispatches one bounded page to an isolated mapper. */
 export function createGoalControlCoordinatorExtension({
-  goal, inventoryReader, scopeForDomain, readPage, mapperExtension, mapperModel,
+  goal, inventoryReader, scopeForDomain, readPage, mapperExtension, mapperModel, stateReader,
   mapperInstructions = MAPPER_INSTRUCTIONS, mapperMaxTurns = 50,
   maxPagesPerGoal = 80,
 }) {
@@ -386,8 +398,9 @@ export function createGoalControlCoordinatorExtension({
       throw new Error('Control route key is invalid');
     }
     const inventory = await inventoryReader(args.domain);
-    const state = (inventory.frontier?.states ?? []).find((item) => item.key === args.routeKey);
-    if (!state) throw new Error('Control route is absent from this domain evidence frontier');
+    const state = stateReader ? await stateReader(args.domain, args.routeKey) :
+      (inventory.frontier?.states ?? []).find((item) => item.key === args.routeKey);
+    if (!state) throw new Error('Control route is absent from current scoped observations');
     const page = await readPage(args.domain, args.routeKey, args.pageToken);
     return { inventory, state, page };
   };
@@ -716,6 +729,17 @@ export async function runMappingGoal(config, {
     templateExtensions: await buildCaido(templateJob), buildExtensions: buildCaido,
     jobDoc: CaidoJobDoc, extensionName: 'quest-caido-dynamic',
   }) : null;
+  const scopedStateConfig = async (domain) => {
+    const resolved = await resolve(domain);
+    return { ...config.surreal, applicationId: resolved.applicationId,
+      contextId: resolved.contextId, scopeId: resolved.scopeId,
+      allowedOrigin: domainOrigin(domain) };
+  };
+  const statePageReader = async (domain, pageToken) =>
+    readRecordedStatePage(await scopedStateConfig(domain), domain, pageToken);
+  const stateReader = async (domain, key) =>
+    readRecordedState(await scopedStateConfig(domain), domain, key);
+  const stateInspection = createGoalStatePageExtension(scoped.domains, statePageReader);
   const controlPageReader = (domain, routeKey, pageToken) =>
     readVerifiedControlPage({ operator: { surreal: config.surreal,
       browser: { ...config.browser, evidenceRoot } },
@@ -726,6 +750,7 @@ export async function runMappingGoal(config, {
   registry.install(reviewerDynamic);
   if (caidoDynamic) registry.install(caidoDynamic);
   registry.install(inspection);
+  registry.install(stateInspection);
   const storageFile = config.storageFile
     ?? path.join(homedir(), '.local', 'share', 'quest-harness', 'goal-agent.sqlite');
   if (!storage) await mkdir(path.dirname(storageFile), { recursive: true });
@@ -749,7 +774,7 @@ export async function runMappingGoal(config, {
     const goal = validateGoal(goalInput, config.browser, {}, runId);
     const coordinator = createGoalCoordinatorExtension({
       goal, inventoryReader, scopeForDomain, mapperExtension: dynamic,
-      mapperModel, mapperMaxTurns: config.mapperMaxTurns ?? 50,
+      mapperModel, stateReader, mapperMaxTurns: config.mapperMaxTurns ?? 50,
       maxCasesPerSlice: config.maxCasesPerSlice ?? 4,
       maxFocusStatesPerSlice: config.maxFocusStatesPerSlice ?? 3,
     });
@@ -761,7 +786,7 @@ export async function runMappingGoal(config, {
     registry.install(coordinator);
     const controlCoordinator = createGoalControlCoordinatorExtension({
       goal, inventoryReader, scopeForDomain, readPage: controlPageReader,
-      mapperExtension: dynamic, mapperModel,
+      mapperExtension: dynamic, mapperModel, stateReader,
       mapperMaxTurns: config.mapperMaxTurns ?? 50,
       maxPagesPerGoal: config.maxControlPagesPerGoal ?? 80,
     });
@@ -772,7 +797,7 @@ export async function runMappingGoal(config, {
       caidoModel: mapperModel, caidoMaxTurns: config.caidoMaxTurns ?? 4,
     }) : null;
     if (proxyCoordinator) registry.install(proxyCoordinator);
-    const rootExtensions = [inspection, coordinator, controlCoordinator, reviewerCoordinator,
+    const rootExtensions = [inspection, stateInspection, coordinator, controlCoordinator, reviewerCoordinator,
       ...(proxyCoordinator ? [proxyCoordinator] : [])];
     const rootInstructions = GOAL_COORDINATOR_INSTRUCTIONS +
       (proxyCoordinator ? `\nAn optional local Caido proxy is configured. After the domain scope
