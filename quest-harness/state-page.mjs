@@ -1,9 +1,14 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { obj, str } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { readPagedScopedEvidence } from './control-frontier-cli.mjs';
 import { routeState } from './scope-inventory.mjs';
+import { resolveDomainScope } from './mapper-bootstrap.mjs';
 
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
@@ -199,4 +204,34 @@ export function createGoalStatePageExtension(domains, readPage) {
       return { output: [{ type: 'text', text: JSON.stringify(await readPage(domain, cursor)) }] };
     },
   })] });
+}
+
+async function main() {
+  if (process.argv[2] !== '--domain' || !process.argv[3] ||
+      process.argv.length !== 4 && process.argv.length !== 6 ||
+      process.argv.length === 6 && process.argv[4] !== '--page') {
+    throw new Error('Usage: node state-page.mjs --domain host.example [--page start|CURSOR]');
+  }
+  const domain = process.argv[3];
+  const operatorPath = process.env.QUEST_OPERATOR_CONFIG ??
+    path.join(homedir(), '.local', 'share', 'quest-harness', 'operator.json');
+  const operator = JSON.parse(await readFile(operatorPath, 'utf8'));
+  operator.surreal.password = operator.surreal.password ??
+    (operator.surreal.passwordFile ?
+      (await readFile(operator.surreal.passwordFile, 'utf8')).trim() :
+      process.env.QUEST_SURREAL_PASSWORD);
+  const origin = 'https://' + domain;
+  const plan = await resolveDomainScope({ ...operator.surreal,
+    allowedOrigins: [origin] }, domain);
+  const config = { ...operator.surreal, applicationId: plan.applicationId,
+    scopeId: plan.scopeId, contextId: plan.contextId, allowedOrigin: origin };
+  const page = await readRecordedStatePage(config, domain, process.argv[5] ?? 'start');
+  process.stdout.write(JSON.stringify(page) + '\n');
+  if (page.status !== 'recorded_states') process.exitCode = 1;
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    process.stderr.write('Quest state page: ' + error.message + '\n');
+    process.exitCode = 1;
+  });
 }
