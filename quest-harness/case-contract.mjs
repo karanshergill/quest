@@ -198,6 +198,126 @@ export async function proposeCaseContract(raw, input) {
     note: 'Independent review is required; coverage remains observed_unmapped' };
 }
 
+/** Mapper-side read of one already captured case; no browser route list is required. */
+export async function readCaseContractInputs(raw, caseSourceId, {
+  inspectClaim = inspectObservedClaim,
+} = {}) {
+  const config = configFor(raw);
+  if (!SOURCE.test(caseSourceId ?? '')) throw new Error('Invalid case source ID');
+  const delegated = Array.isArray(config.caseIds) && config.caseIds.includes(caseSourceId);
+  const discoveredHere = Array.isArray(config.caseIds) && config.caseIds.length === 0 &&
+    config.scopeId.startsWith('disc_');
+  if (!SOURCE.test(config.jobId ?? '') || (!delegated && !discoveredHere)) {
+    throw new Error('Case is outside mapper delegation');
+  }
+  const { app, scope, context } = scopeFor(config);
+  const [cases] = await sql(config,
+    'SELECT id, application, scope, source_id, label, status, observed_context, evidence_refs, map_records, discovered_job_id FROM coverage_case WHERE application = ' +
+      app + ' AND scope = ' + scope + ' AND source_id = ' + q(caseSourceId) + ' LIMIT 2;');
+  const item = first(cases);
+  if (cases.length !== 1 || id(item.application) !== app || id(item.scope) !== scope ||
+      id(item.observed_context) !== context || item.status !== 'observed_unmapped' ||
+      (item.map_records ?? []).length || (discoveredHere && item.discovered_job_id !== config.jobId)) {
+    throw new Error('Case is not a delegated observed, unreconciled case');
+  }
+  const evidenceIds = sorted((item.evidence_refs ?? []).map(id));
+  if (!evidenceIds.length || evidenceIds.some((value) => !OBS.test(value) &&
+      !ACTION_EVIDENCE.test(value)) || new Set(evidenceIds).size !== evidenceIds.length) {
+    throw new Error('Case evidence references are absent, duplicated, or invalid');
+  }
+  const observationIds = evidenceIds.filter((value) => OBS.test(value));
+  const interactionIds = evidenceIds.filter((value) => ACTION_EVIDENCE.test(value));
+  const blockers = [];
+  if (observationIds.length > 12) blockers.push('more_than_twelve_observations');
+  if (interactionIds.length > 8) blockers.push('more_than_eight_actions');
+  if (interactionIds.length !== observationIds.length - 1) {
+    blockers.push('evidence_not_one_state_action_path');
+  }
+  const [edges, occurrences] = await sql(config, [
+    'SELECT in, out FROM supported_by WHERE out IN ' + recordList(evidenceIds) + ' LIMIT 101',
+    interactionIds.length ?
+      'SELECT id, before, after, kind, origin FROM interaction_occurrence WHERE id IN ' +
+        recordList(interactionIds) + ' LIMIT 9' : 'RETURN []',
+  ].join(';\n') + ';');
+  if (edges.length > 100 || occurrences.length !== interactionIds.length) {
+    blockers.push('support_or_action_inventory_incomplete');
+  }
+  const claimIds = sorted(new Set(edges.map((edge) => id(edge.in)).filter((value) => CLAIM.test(value))));
+  if (claimIds.length > 32) blockers.push('too_many_direct_claims');
+  const reviews = new Map();
+  for (const claimId of claimIds.slice(0, 32)) {
+    try { reviews.set(claimId, await inspectClaim(config, claimId)); }
+    catch { blockers.push('claim_artifacts_or_receipt_unverified:' + claimId); }
+  }
+  const states = observationIds.map((observationId) => {
+    const matches = [...reviews].filter(([, review]) =>
+      review.kind === 'presence' && same(review.evidenceIds, [observationId]));
+    if (matches.length !== 1) blockers.push(
+      (matches.length ? 'ambiguous_presence_claim:' : 'missing_direct_presence_claim:') + observationId);
+    const [claimId, review] = matches[0] ?? [];
+    const stateId = review?.coveredIds.find((value) => value.startsWith('ui_state:')) ?? null;
+    const name = review?.definitions.find((value) => value.id === stateId)?.name ?? null;
+    const snapshot = review?.previews[0]?.snapshot ?? '';
+    const suggestedQuote = name && name.length >= 12 && name.length <= 160 &&
+      redacted(name) === name && snapshot.toLowerCase().includes(name.toLowerCase()) ?
+      name : null;
+    return { observationId, stateId, claimId: claimId ?? null,
+      stateName: name, suggestedQuote,
+      snapshotSha256: review?.previews[0]?.snapshotSha256 ?? null,
+      screenshotSha256: review?.previews[0]?.screenshotSha256 ?? null,
+      standing: review?.standing ?? null };
+  });
+  const actions = interactionIds.map((interactionId) => {
+    const occurrence = occurrences.find((row) => id(row.id) === interactionId);
+    const beforeObservationId = occurrence ? id(occurrence.before) : null;
+    const afterObservationId = occurrence ? id(occurrence.after) : null;
+    const matches = [...reviews].filter(([, review]) =>
+      review.kind === 'navigation' && review.action?.evidenceId === interactionId &&
+      same(review.evidenceIds, [beforeObservationId, interactionId, afterObservationId]));
+    if (matches.length !== 1) blockers.push(
+      (matches.length ? 'ambiguous_action_claim:' : 'missing_direct_action_claim:') + interactionId);
+    const [claimId, review] = matches[0] ?? [];
+    const actionId = review?.coveredIds.find((value) => value.startsWith('action:')) ?? null;
+    if (!observationIds.includes(beforeObservationId) ||
+        !observationIds.includes(afterObservationId) || occurrence?.kind !== 'ui' ||
+        occurrence?.origin !== 'normal') blockers.push('action_boundary_outside_case:' + interactionId);
+    return { interactionId, actionId, claimId: claimId ?? null,
+      beforeObservationId, afterObservationId,
+      actionKind: review?.action?.action ?? null,
+      receiptSha256: review?.action?.receiptSha256 ?? null,
+      standing: review?.standing ?? null };
+  });
+  const byBefore = new Map();
+  const afterSet = new Set();
+  for (const action of actions) {
+    if (byBefore.has(action.beforeObservationId) || afterSet.has(action.afterObservationId)) {
+      blockers.push('branching_or_ambiguous_action_path');
+    }
+    byBefore.set(action.beforeObservationId, action);
+    afterSet.add(action.afterObservationId);
+  }
+  const starts = states.filter((state) => !afterSet.has(state.observationId));
+  const orderedStates = [], orderedActions = [];
+  if (starts.length === 1) {
+    let current = starts[0].observationId;
+    while (current && !orderedStates.includes(current)) {
+      orderedStates.push(current);
+      const action = byBefore.get(current);
+      if (action) { orderedActions.push(action.interactionId); current = action.afterObservationId; }
+      else current = null;
+    }
+  }
+  if (orderedStates.length !== states.length || orderedActions.length !== actions.length) {
+    blockers.push('disconnected_or_cyclic_action_path');
+  }
+  return { caseId: id(item.id), caseSourceId, label: redacted(item.label).slice(0, 160),
+    evidenceIds, evidenceCounts: { observations: observationIds.length,
+      actions: interactionIds.length }, states, actions,
+    suggestedOrder: { observationIds: orderedStates, interactionIds: orderedActions },
+    proposalFeasible: blockers.length === 0, blockers: [...new Set(blockers)],
+    note: 'Definitions and suggested quotes are evidence pointers, not reviewed assertions; do not omit case evidence' };
+}
+
 /** Read-only independent inspection. Every listed capture and receipt is SHA verified. */
 export async function inspectCaseContract(raw, caseSourceId, {
   inspectClaim = inspectObservedClaim,
@@ -590,6 +710,12 @@ export async function recordCaseContractDecision(raw, args, options = {}) {
 export function createCaseContractProposalExtension(config) {
   const validated = configFor(config);
   return defineExtension({ name: 'quest-case-contract-proposal', tools: [
+    defineTool({ name: 'read_case_contract_inputs', replay: 'safe',
+      description: 'Read one delegated case exact evidence and verified claim references, expected state/action shape, receipts, and feasibility blockers. Does not return raw private snapshots or write coverage.',
+      parameters: obj({ caseSourceId: str() }),
+      execute: async ({ caseSourceId }) => ({ output: [{ type: 'text',
+        text: JSON.stringify(await readCaseContractInputs(validated, caseSourceId)) }] }),
+    }),
     defineTool({ name: 'propose_case_contract', replay: 'safe',
       description: 'Propose one exact observed case as ordered visible states and performed UI actions, with direct candidate/active claim IDs and visible quotes. It does not accept claims or reconcile coverage.',
       parameters: obj({ caseSourceId: str(), title: str(), boundary: str(),
