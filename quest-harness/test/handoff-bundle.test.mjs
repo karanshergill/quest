@@ -153,6 +153,12 @@ test('offline case index and trace preserve split lineage', () => {
     caseSplits: [{ id: 'quest_case_split:split_fixture',
       parent: 'coverage_case:parent', children: ['coverage_case:child'],
       assignmentSha256: 'a'.repeat(64) }],
+    caseContracts: [{ id: 'quest_case_contract:contract_fixture',
+      caseId: 'coverage_case:child', proposalSha256: 'b'.repeat(64),
+      statePath: [], actionPath: [], evidenceRefs: [], claimRefs: [] }],
+    caseContractReviews: [{ id: 'quest_case_contract_review:review_fixture',
+      contractId: 'quest_case_contract:contract_fixture',
+      outcome: 'inconclusive', evidenceRefs: [], verificationIssue: 'missing_quote' }],
     claims: [], observations: [], interactions: [], captures: [], artifacts: [],
   } };
   const index = bundleRecordIndex(review);
@@ -161,4 +167,7 @@ test('offline case index and trace preserve split lineage', () => {
   const trace = traceBundleRecord(review, 'coverage_case:child');
   assert.equal(trace.lineage.split.parent, 'coverage_case:parent');
   assert.equal(trace.lineage.sourceId, 'parent.part_01_abcdef12');
+  assert.equal(index.contracts[0].reviewOutcome, 'inconclusive');
+  assert.equal(trace.contracts[0].reviews[0].id,
+    'quest_case_contract_review:review_fixture');
 });
