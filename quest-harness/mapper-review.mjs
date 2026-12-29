@@ -175,8 +175,14 @@ export async function inspectObservedClaim(rawConfig, claimId) {
   }
   const kind = claimId.startsWith('claim:map_presence_') ? 'presence' : 'navigation';
   const coveredTables = sorted(coveredIds.map(table));
-  exactly(coveredTables, kind === 'presence' ? ['instance_of', 'ui_state'] :
-    ['action', 'leads_to', 'offers', 'ui_state', 'ui_state'], 'Claim coverage');
+  if (kind === 'presence') exactly(coveredTables,
+    ['instance_of', 'ui_state'], 'Claim coverage');
+  else if (![
+    'action,leads_to,offers,ui_state',
+    'action,leads_to,offers,ui_state,ui_state',
+  ].includes(coveredTables.join(','))) {
+    throw new Error('Claim coverage is not the expected direct evidence or covered facts');
+  }
   const evidenceTables = sorted(evidenceIds.map(table));
   exactly(evidenceTables, kind === 'presence' ? ['ui_observation'] :
     ['interaction_occurrence', 'ui_observation', 'ui_observation'], 'Claim support');
@@ -285,7 +291,8 @@ export async function inspectObservedClaim(rawConfig, claimId) {
       throw new Error('Navigation definition does not match observed states and action');
     }
     // Before and after are distinct observations, but a same-view UI action may
-    // classify both to one state. Two direct covers edges are still required above.
+    // classify both to one state. The schema's covers_once index retains one
+    // state edge for that shared state; classifications below bind both endpoints.
     const stateIds = sorted(new Set(coveredIds.filter((value) => table(value) === 'ui_state')));
     if (states.length !== stateIds.length ||
         states.some((state) => !stateIds.includes(id(state.id)))) {
