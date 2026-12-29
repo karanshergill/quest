@@ -69,6 +69,19 @@ function redacted(value) {
     .replace(/\b(?:eyJ[A-Za-z0-9_-]+\.){2}[A-Za-z0-9_-]+\b/g, '[token]')
     .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[long value]');
 }
+/** Extract only the accessibility tree from verified snapshot bytes; never expose JSON text. */
+export function accessibilityTreePreview(bytes) {
+  const raw = Buffer.isBuffer(bytes) ? bytes.toString('utf8') : String(bytes ?? '');
+  let tree = raw;
+  if (raw.trimStart().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      tree = typeof parsed?.tree === 'string' ? parsed.tree : '';
+    } catch { tree = ''; }
+  }
+  return redacted(tree).slice(0, 5000);
+}
+
 function safeUrl(value, origin) {
   const url = new URL(value);
   if (url.origin !== origin) throw new Error('Evidence URL is outside scope');
@@ -222,7 +235,7 @@ export async function inspectObservedClaim(rawConfig, claimId) {
     }
     previews.push({ evidenceId: id(observation.id), url: safeUrl(observation.address_shown, config.allowedOrigin),
       sourceId, screenshotSha256: image.sha256, snapshotSha256: tree.sha256,
-      manifestSha256, snapshot: redacted(treeFile.bytes.toString('utf8')).slice(0, 5000) });
+      manifestSha256, snapshot: accessibilityTreePreview(treeFile.bytes) });
   }
 
   let action = null;
