@@ -107,14 +107,33 @@ export function scopedEvidenceStatements(context, snapshotCutoff = null, {
 /** Read all available pages within an explicit budget; never disguise a partial scan. */
 export async function readPagedScopedEvidence(config, context, {
   snapshotCutoff = null, scanLimit = SCAN_LIMIT, pageSize = PAGE_SIZE,
+  sourceAfter = null,
 } = {}) {
   if (!Number.isInteger(scanLimit) || scanLimit < 1 || scanLimit > SCAN_LIMIT ||
       !Number.isInteger(pageSize) || pageSize < 1 || pageSize > PAGE_SIZE) {
     throw new Error('Invalid scoped evidence scan budget');
   }
+  if (sourceAfter !== null &&
+      (!snapshotCutoff || typeof sourceAfter !== 'object' || Array.isArray(sourceAfter) ||
+       !Object.hasOwn(sourceAfter, 'observations') ||
+       !Object.hasOwn(sourceAfter, 'interactions') ||
+       [sourceAfter.observations, sourceAfter.interactions].some((cursor) =>
+         cursor !== null && (typeof cursor !== 'string' || !cursor)))) {
+    throw new Error('A frozen cutoff and both source cursors are required to resume');
+  }
+  if (sourceAfter?.observations) {
+    const cursor = checked(sourceAfter.observations);
+    if (!cursor.startsWith('ui_observation:')) throw new Error('Invalid observation resume cursor');
+  }
+  if (sourceAfter?.interactions) {
+    const cursor = checked(sourceAfter.interactions);
+    if (!cursor.startsWith('interaction_occurrence:')) throw new Error('Invalid interaction resume cursor');
+  }
   const streams = [
-    { kind: 'observations', rows: [], cursor: '', complete: false },
-    { kind: 'interactions', rows: [], cursor: '', complete: false },
+    { kind: 'observations', rows: [], cursor: sourceAfter?.observations ?? '',
+      complete: sourceAfter?.observations === null && sourceAfter !== null, more: false },
+    { kind: 'interactions', rows: [], cursor: sourceAfter?.interactions ?? '',
+      complete: sourceAfter?.interactions === null && sourceAfter !== null, more: false },
   ];
   while (streams.some((stream) => !stream.complete)) {
     const active = streams.filter((stream) => !stream.complete);
