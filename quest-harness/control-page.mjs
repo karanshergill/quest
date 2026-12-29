@@ -49,6 +49,13 @@ export async function readVerifiedControlPage({
   const frontier = await readFrontier(operator, domain, {
     maxControls: PAGE_SIZE, controlAfterKey: cursor.afterKey, snapshotCutoff,
   });
+  if (frontier.sourceTruncated) {
+    return { status: 'source_incomplete', domain, routeKey,
+      scopeId: frontier.scopeId ?? null, snapshotCutoff, restartCursor: 'start',
+      controls: [], sourceWindow: frontier.sourceWindow ?? null,
+      sourceCursor: frontier.sourceCursor ?? null,
+      note: 'The scoped capture scan reached its bounded budget; no complete route cursor is issued.' };
+  }
   const route = frontier.routes.find((item) => item.key === routeKey);
   if (!route) throw new Error('Route is absent from verified control captures');
   if (!HEX.test(route.controlsFingerprint ?? '') ||
@@ -94,6 +101,8 @@ export async function readVerifiedControlPage({
       sourceTruncated: Boolean(frontier.sourceTruncated),
       newerEvidenceDeferred: Boolean(frontier.newerEvidenceDeferred),
       omittedAtLeast: frontier.omittedAtLeast ?? { observations: 0, interactions: 0 },
+      sourceWindow: frontier.sourceWindow ?? null,
+      outOfWindowInteractionCount: frontier.outOfWindowInteractions?.length ?? 0,
     },
     note: 'Visible controls are leads. Receipt-linked actions are separate evidence; neither proves a safe or completed effect.',
   };
