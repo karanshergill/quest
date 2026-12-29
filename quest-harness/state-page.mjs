@@ -71,7 +71,7 @@ async function sql(config, statement) {
   return rows[0].result;
 }
 async function readCases(config) {
-  return sql(config, 'SELECT source_id, evidence_refs FROM coverage_case WHERE application = application:' +
+  return sql(config, 'SELECT source_id, status, evidence_refs FROM coverage_case WHERE application = application:' +
     config.applicationId + ' AND scope = mapping_scope:' + config.scopeId +
     ' ORDER BY source_id LIMIT 1001;');
 }
@@ -80,6 +80,7 @@ async function readCases(config) {
 export function deriveRecordedStates(config, observationRows, caseRows) {
   const linked = new Map();
   for (const item of caseRows) {
+    if (item.status === 'superseded') continue;
     if (typeof item.source_id !== 'string' ||
         !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$/.test(item.source_id) ||
         !Array.isArray(item.evidence_refs)) throw new Error('Malformed scoped case linkage');
