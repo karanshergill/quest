@@ -236,13 +236,14 @@ try {
   });
   assert.equal(caseProgress.status, 'observed_unmapped');
   assert.equal(caseProgress.observedContext, 'observation_context:fixture');
-  assert.equal(caseProgress.evidenceRefs.length, 3);
+  assert.equal(caseProgress.evidenceRefs.length, 4);
+  assert.equal(caseProgress.evidenceRefs.includes(startView.observation), true);
   assert.equal(caseProgress.evidenceRefs.includes(detailView.observation), true);
   assert.equal(repeatedProgress.addedEvidenceRefs.length, 0);
   assert.equal(caseProgress.checkMap, 0);
   const [caseRows] = await query(base, 'SELECT status, observed_context, evidence_refs FROM coverage_case:fixture_view;');
   assert.equal(caseRows[0].status, 'observed_unmapped');
-  assert.equal(caseRows[0].evidence_refs.length, 3);
+  assert.equal(caseRows[0].evidence_refs.length, 4);
 
   // A fresh autonomous run starts from an exact domain and a same-job capture.
   // It does not import the manually seeded fixture scope or its case queue.
