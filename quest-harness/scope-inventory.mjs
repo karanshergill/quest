@@ -6,7 +6,7 @@ import { obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
-const EVIDENCE_ID = /^(?:ui_observation|interaction_occurrence):[a-z][a-z0-9_]{0,79}$/;
+const EVIDENCE_ID = /^(?:ui_observation|interaction_occurrence|artifact):[a-z][a-z0-9_]{0,79}$/;
 const CLAIM_ID = /^claim:[a-z][a-z0-9_]{0,79}$/;
 const STATE_LIMIT = 50;
 const SAMPLE_LIMIT = 20;
