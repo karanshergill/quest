@@ -118,11 +118,13 @@ test('Interceptor captures a signed-in managed tab, scopes links, and makes acti
       action: 'click', selector: 'ref:e14', value: '',
     });
     assert.match(tabClick.interactionReceiptSha256, /^[a-f0-9]{64}$/);
+    assert.equal(JSON.parse(await fs.readFile(tabClick.interactionReceiptPath, 'utf8')).targetRef, 'e14');
     assert.equal(mock.actionCount, 1);
     const action = { interactionId: 'click-next', beforeSourceId: 'before', url: `${origin}/explore`,
       action: 'click', selector: '#next', value: '' };
     const performed = await invoke(extension, 'interact_page', action);
     assert.match(performed.interactionReceiptSha256, /^[a-f0-9]{64}$/);
+    assert.equal(JSON.parse(await fs.readFile(performed.interactionReceiptPath, 'utf8')).targetRef, 'e7');
     assert.equal(mock.actionCount, 2);
     const replay = await invoke(extension, 'interact_page', action);
     assert.equal(replay.reused, true);
