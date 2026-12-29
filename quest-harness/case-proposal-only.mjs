@@ -17,6 +17,8 @@ import { readCaseContractInputs, createCaseContractProposalExtension } from './c
 
 const SIMPLE = /^[a-z][a-z0-9_]{0,79}$/;
 const SOURCE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$/;
+const OBS = /^ui_observation:[a-z][a-z0-9_]{0,79}$/;
+const ACTION = /^interaction_occurrence:[a-z][a-z0-9_]{0,79}$/;
 const ROOT_INSTRUCTIONS = [
   'You are the Quest browser-free case proposal coordinator.',
   'Call inspect_case_proposal_queue. Choose only exact eligible caseSourceIds',
@@ -95,6 +97,17 @@ export async function readCaseProposalQueue(config, domain, plan, {
       blocked('already_proposed'); continue;
     }
     if ((item.map_records ?? []).length) { blocked('case_already_mapped'); continue; }
+    const refs = (item.evidence_refs ?? []).map(id);
+    const observationCount = refs.filter((ref) => OBS.test(ref)).length;
+    const actionCount = refs.filter((ref) => ACTION.test(ref)).length;
+    if (!refs.length || observationCount + actionCount !== refs.length ||
+        new Set(refs).size !== refs.length) {
+      blocked('case_evidence_shape_invalid'); continue;
+    }
+    if (observationCount > 12 || actionCount > 8 ||
+        actionCount !== observationCount - 1) {
+      blocked('evidence_not_one_state_action_path'); continue;
+    }
     let inputs;
     try {
       inputs = await inspectInputs({
@@ -109,13 +122,15 @@ export async function readCaseProposalQueue(config, domain, plan, {
       continue;
     }
     if (!inputs.proposalFeasible) {
-      for (const entry of new Set(inputs.blockers ?? ['unknown_blocker'])) {
+      for (const entry of new Set(inputs.blockers?.length ? inputs.blockers : ['unknown_blocker'])) {
         blocked(safeReason(entry));
       }
       continue;
     }
     if (inputs.caseId !== id(item.id) || inputs.caseSourceId !== item.source_id ||
-        (inputs.evidenceIds ?? []).length !== (item.evidence_refs ?? []).length) {
+        (inputs.evidenceIds ?? []).length !== refs.length ||
+        !inputs.evidenceCounts || inputs.evidenceCounts.observations !== observationCount ||
+        inputs.evidenceCounts.actions !== actionCount) {
       inspectionFailures++;
       blocked('input_case_mismatch');
       continue;
