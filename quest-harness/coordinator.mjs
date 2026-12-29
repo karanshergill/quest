@@ -48,7 +48,9 @@ and unlinked observations and interactions. If moreStates is true, call
 inspect_state_page for that domain with pageToken=start and follow each nextCursor
 to inspect all recorded route and tab keys in the frozen snapshot. Newer captures
 are deferred until the next page sequence. A source_incomplete page is an
-explicit coverage blocker, never an empty frontier. Choose up to three focusKeys from that
+explicit coverage blocker, never an empty frontier. For a state shown only on
+a later page, inspect_control_page for that exact observed key when its visible
+control leads are needed; the first inventory page omits those routes. Choose up to three focusKeys from that
 read-only frontier for each delegated slice; the mapper must independently revisit
 and capture them. Use an empty case queue for discovery of states or action branches
 that lack a specific case, or bounded caseIds to revisit existing cases. Always pass
