@@ -10,7 +10,7 @@ const SOURCE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$/;
 const OBS = /^ui_observation:[a-z][a-z0-9_]{0,79}$/;
 const ACTION = /^interaction_occurrence:[a-z][a-z0-9_]{0,79}$/;
 const ARTIFACT = /^artifact:[a-z][a-z0-9_]{0,79}$/;
-const REVIEW_JOB = /^quest_[a-f0-9]{24}\.split_[a-f0-9]{20}$/;
+const REVIEW_JOB = /^quest_[a-f0-9]{24}\.case_[a-f0-9]{20}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const MAX_EVIDENCE = 300;
 const MAX_ASSET = 16 * 1024 * 1024;
@@ -421,6 +421,35 @@ export async function recordCaseSplit(raw, input) {
     childCaseIds: children.map((child) => child.caseId),
     parentEvidenceSha256, assignmentSha256,
     note: 'Parent evidence is retained; every child remains observed_unmapped for independent case review.' };
+}
+
+/** Cheap exact-domain queue; the child verifies all bytes before a split. */
+export async function readCaseSplitQueue(raw, domain, plan) {
+  for (const key of ['applicationId', 'scopeId', 'contextId']) {
+    if (!SIMPLE.test(plan[key] ?? '')) throw new Error('Invalid exact split scope');
+  }
+  const config = configFor({ ...raw, ...plan, allowedOrigin: 'https://' + domain });
+  const { app, scope, context } = refs(config);
+  const [rows] = await sql(config,
+    'SELECT source_id, status, observed_context, evidence_refs, map_records, contract_ref FROM coverage_case WHERE application = ' +
+      app + ' AND scope = ' + scope + ' ORDER BY source_id LIMIT 1001;');
+  if (rows.length > 1000) throw new Error('Split queue exceeds bounded case inventory');
+  const eligible = [];
+  const blockedCounts = {};
+  for (const row of rows) {
+    let blocker = null;
+    if (row.status !== 'observed_unmapped') blocker = row.status;
+    else if ((row.evidence_refs ?? []).length < 2) blocker = 'single_evidence';
+    else if ((row.map_records ?? []).length || row.contract_ref ||
+        id(row.observed_context) !== context || !SOURCE.test(row.source_id ?? '')) {
+      blocker = 'reviewed_or_foreign';
+    }
+    if (blocker) blockedCounts[blocker] = (blockedCounts[blocker] ?? 0) + 1;
+    else eligible.push({ caseSourceId: row.source_id,
+      evidenceCount: row.evidence_refs.length });
+  }
+  return { domain, casesTotal: rows.length, eligible, blockedCounts,
+    scannedComplete: true, reviewScope: 'partition only; child evidence verification required' };
 }
 
 export function createCaseSplitReviewExtension(config) {
