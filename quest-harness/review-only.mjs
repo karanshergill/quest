@@ -17,7 +17,8 @@ import { createGoalInventoryExtension, readScopeInventory } from './scope-invent
 
 const INSTRUCTIONS = 'You are the Quest browser-free review coordinator. First call ' +
   'inspect_mapping_scope. Choose only eligible candidateClaimIds. Delegate bounded ' +
-  'independent claim reviews and inspect after each. Report accepted, declined, ' +
+  'independent claim reviews; exhaust proposed-case priorities while budget remains, ' +
+  'then inspect after each. Report accepted, declined, ' +
   'inconclusive, and remaining candidates. You have no browser, mapper, or capture ' +
   'tools. Do not invent evidence, revisit the app, or treat check_map as semantic approval.';
 
@@ -44,6 +45,86 @@ async function priorDecisions(config, applicationId, scopeId) {
     ['declined', 'inconclusive'].includes(row.outcome)).map((row) => id(row.subject)));
 }
 
+const CLAIM = /^claim:map_(?:presence|transition)_[a-f0-9]{24}$/;
+const CASE = /^coverage_case:[a-z][a-z0-9_]{0,79}$/;
+const CONTRACT = /^quest_case_contract:[a-z][a-z0-9_]{0,79}$/;
+
+/** Read only unreconciled proposed-case claim IDs from this exact scope/context. */
+export async function proposedCaseClaimPriorities(config, applicationId, scopeId, contextId) {
+  if (![applicationId, scopeId, contextId].every((value) =>
+      /^[a-z][a-z0-9_]{0,79}$/.test(value))) {
+    throw new Error('Invalid scoped review priority IDs');
+  }
+  const app = 'application:' + applicationId;
+  const scope = 'mapping_scope:' + scopeId;
+  const context = 'observation_context:' + contextId;
+  const endpoint = new URL('sql', (config.url ?? 'http://127.0.0.1:8000').replace(/\/?$/, '/'));
+  const body = [
+    'SELECT id, application, scope, context, coverage_case, claim_refs FROM quest_case_contract WHERE application = ' +
+      app + ' AND scope = ' + scope + ' AND context = ' + context + ' LIMIT 1001',
+    'SELECT id, application, scope, observed_context, status, contract_ref FROM coverage_case WHERE application = ' +
+      app + ' AND scope = ' + scope + ' LIMIT 1001',
+    'SELECT id, application, scope, contract FROM quest_case_contract_review WHERE application = ' +
+      app + ' AND scope = ' + scope + ' LIMIT 1001',
+  ].join(';\n') + ';';
+  const response = await (config.fetchImpl ?? fetch)(endpoint, { method: 'POST', headers: {
+    Authorization: 'Basic ' + Buffer.from(config.username + ':' + config.password).toString('base64'),
+    'Surreal-NS': config.namespace, 'Surreal-DB': config.database,
+    Accept: 'application/json', 'Content-Type': 'text/plain',
+  }, body });
+  if (!response.ok) throw new Error('SurrealDB proposed-case priorities HTTP ' + response.status);
+  const rows = await response.json();
+  if (!Array.isArray(rows) || rows.length !== 3 ||
+      rows.some((row) => row.status !== 'OK' || !Array.isArray(row.result) ||
+        row.result.length > 1000)) {
+    throw new Error('Scoped proposed-case priority queue was rejected or truncated');
+  }
+  const [contracts, cases, reviews] = rows.map((row) => row.result);
+  const caseById = new Map();
+  for (const row of cases) {
+    const caseId = id(row.id);
+    if (!CASE.test(caseId) || id(row.application) !== app || id(row.scope) !== scope ||
+        caseById.has(caseId)) throw new Error('Case priority scope or identity mismatch');
+    caseById.set(caseId, row);
+  }
+  const reviewed = new Set();
+  for (const row of reviews) {
+    if (!CONTRACT.test(id(row.contract)) || id(row.application) !== app ||
+        id(row.scope) !== scope) throw new Error('Case review priority scope mismatch');
+    reviewed.add(id(row.contract));
+  }
+  const priorities = new Set();
+  for (const row of contracts) {
+    const contractId = id(row.id);
+    const caseId = id(row.coverage_case);
+    if (!CONTRACT.test(contractId) || !CASE.test(caseId) ||
+        id(row.application) !== app || id(row.scope) !== scope ||
+        id(row.context) !== context || !Array.isArray(row.claim_refs) ||
+        row.claim_refs.length > 24) {
+      throw new Error('Case contract priority scope or shape mismatch');
+    }
+    const claimIds = row.claim_refs.map(id);
+    if (claimIds.some((claimId) => !CLAIM.test(claimId))) {
+      throw new Error('Case contract priority contains an invalid claim');
+    }
+    const linked = caseById.get(caseId);
+    if (!linked || linked.status !== 'observed_unmapped' ||
+        id(linked.observed_context) !== context || linked.contract_ref != null ||
+        reviewed.has(contractId)) continue;
+    for (const claimId of claimIds) priorities.add(claimId);
+  }
+  return [...priorities].sort();
+}
+
+export function selectReviewCandidates(candidates, decided, delegated, priorityIds) {
+  const eligible = candidates.filter((claimId) =>
+    !decided.has(claimId) && !delegated.has(claimId));
+  const priority = new Set(priorityIds);
+  const priorityEligible = eligible.filter((claimId) => priority.has(claimId));
+  return { eligible: priorityEligible.length ? priorityEligible : eligible,
+    priorityEligible, allEligibleCount: eligible.length };
+}
+
 function assistantText(entry) {
   return entry?.model?.[0]?.content
     ?.flatMap((part) => part.type === 'text' ? [part.text] : []).join('') ?? '';
@@ -53,7 +134,7 @@ function assistantText(entry) {
 export async function runReviewGoal(config, {
   models, storage, resolveScope = resolveDomainScope,
   readInventory = readScopeInventory, readDecisions = priorDecisions,
-  reviewerExtensionsForJob,
+  readPriorities = proposedCaseClaimPriorities, reviewerExtensionsForJob,
 } = {}) {
   const goalInput = config.goal ?? { domains: config.domains };
   const scoped = validateGoal(goalInput, undefined);
@@ -76,11 +157,20 @@ export async function runReviewGoal(config, {
     const decided = config.reviewRetryDecisions ? new Set() :
       await readDecisions(config.surreal, plan.applicationId, plan.scopeId);
     const candidates = inventory.claimStanding?.candidateClaimIds ?? [];
-    const eligible = candidates.filter((claimId) =>
-      !decided.has(claimId) && !delegatedThisGoal.has(claimId));
+    const priorities = await readPriorities(config.surreal,
+      plan.applicationId, plan.scopeId, plan.contextId);
+    if (!Array.isArray(priorities) || priorities.some((claimId) => !CLAIM.test(claimId))) {
+      throw new Error('Invalid scoped proposed-case priorities');
+    }
+    const selected = selectReviewCandidates(candidates, decided,
+      delegatedThisGoal, priorities);
+    const eligible = selected.eligible;
     return { ...inventory, claimStanding: { ...inventory.claimStanding,
       candidateClaimIds: eligible },
       reviewQueue: { eligible: eligible.length,
+        allEligibleCount: selected.allEligibleCount,
+        priorityEligible: selected.priorityEligible.length,
+        priorityClaimIds: selected.priorityEligible,
         previouslyDecided: candidates.filter((claimId) => decided.has(claimId)).length,
         delegatedThisGoal: candidates.filter((claimId) => delegatedThisGoal.has(claimId)).length,
         candidatesTotal: candidates.length, existingEvidenceOnly: true } };
@@ -158,10 +248,12 @@ export async function runReviewGoal(config, {
       if (!eligible || prior.length >= reviewBudget) break;
       const input = rounds === 0 ?
         JSON.stringify({ domains: goal.domains, existingEvidenceOnly: true,
-          reviewBudget, eligible }) :
+          reviewBudget, eligible,
+          priorityClaimIds: pending.flatMap((item) => item.reviewQueue.priorityClaimIds) }) :
         'Continue reviewing existing scoped candidates. ' +
           JSON.stringify({ domains: goal.domains, eligible, budgetRemaining: reviewBudget - prior.length,
-            alreadyDelegatedClaimIds: [...delegatedThisGoal].sort() }) +
+            alreadyDelegatedClaimIds: [...delegatedThisGoal].sort(),
+            priorityClaimIds: pending.flatMap((item) => item.reviewQueue.priorityClaimIds) }) +
           '. Inspect the scope, choose a different eligible claim, delegate independent review, ' +
           'and continue while budget and eligible candidates remain. No browser or mapper work.';
       const settled = await (await root.submit({ type: 'input', content: input,
