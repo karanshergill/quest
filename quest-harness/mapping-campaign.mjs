@@ -16,7 +16,7 @@ function bounded(value, fallback, name, max) {
   return number;
 }
 
-/** A structural comparison. Repeated captures and duplicate candidate claims are not novelty. */
+/** Structural coverage comparison. Raw recaptures and candidate volume are not novelty. */
 export function structuralSignature(inventories) {
   return JSON.stringify(inventories.map(({ domain, inventory }) => ({
     domain,
@@ -28,6 +28,28 @@ export function structuralSignature(inventories) {
     activeClaims: inventory.claimStanding?.active ?? 0,
     controlRoutes: inventory.frontier?.controls?.routeCount ?? 0,
   })).sort((a, b) => a.domain.localeCompare(b.domain)));
+}
+
+/** A bounded signal for useful evidence and action effort within existing cases. */
+export function evidenceEffortSignature(inventories) {
+  return JSON.stringify(inventories.map(({ domain, inventory }) => {
+    const frontier = inventory.frontier ?? {};
+    const controls = frontier.controls ?? {};
+    return {
+      domain,
+      linkedCaseEvidence: (inventory.cases ?? []).map((item) =>
+        [item.sourceId, item.evidenceCount ?? 0]).sort((a, b) => a[0].localeCompare(b[0])),
+      linkedObservations: frontier.linkedObservations ?? 0,
+      linkedInteractions: frontier.linkedInteractions ?? 0,
+      observedInteractions: frontier.interactionsTotal ?? 0,
+      ambiguousActions: controls.ambiguousInteractionCount ?? 0,
+      controlCounts: (controls.routes ?? []).map((route) =>
+        [route.key, route.controlCount ?? 0,
+          (route.controls ?? []).map((item) => item.key).sort()])
+        .sort((a, b) => a[0].localeCompare(b[0])),
+      unrepresentedObservedStates: controls.unrepresentedObservedStates?.count ?? 0,
+    };
+  }).sort((a, b) => a.domain.localeCompare(b.domain)));
 }
 
 export function summarizeCampaignInventories(inventories) {
@@ -98,47 +120,106 @@ export async function runMappingCampaign(config, {
   const maxIdle = bounded(config.maxIdleMappingRounds, 2, 'maxIdleMappingRounds', 4);
   let inventories = await readInventories(settings);
   let signature = structuralSignature(inventories);
+  let effort = evidenceEffortSignature(inventories);
   let idle = 0;
   let status = 'budget_exhausted';
   const rounds = [];
   for (let number = 1; number <= maxRounds; number++) {
-    const mapped = await map(settings);
-    const round = { number, mappingStatus: mapped.status,
-      mappingRunId: mapped.runId ?? null, claimReviewStatus: 'not_run',
-      caseReviewStatus: 'not_run', structuralProgress: false };
-    if (mapped.status !== 'done') {
-      status = 'mapping_interrupted';
+    const round = { number, mappingStatus: 'not_run',
+      mappingRunId: null, claimReviewStatus: 'not_run',
+      caseReviewStatus: 'not_run', structuralProgress: false,
+      evidenceEffortProgress: false };
+    const refreshAfterInterruption = async () => {
+      try {
+        inventories = await readInventories(settings);
+        round.inventoryRefresh = 'fresh';
+      } catch {
+        round.inventoryRefresh = 'unavailable';
+      }
+    };
+    let mapped;
+    try { mapped = await map(settings); }
+    catch (error) {
+      round.mappingStatus = 'error';
+      round.errorType = String(error?.name ?? 'Error').slice(0, 80);
+      status = 'mapping_error';
+      await refreshAfterInterruption();
       rounds.push(round);
       break;
     }
-    inventories = mapped.inventories ?? await readInventories(settings);
+    round.mappingStatus = mapped.status;
+    round.mappingRunId = mapped.runId ?? null;
+    if (mapped.status !== 'done') {
+      status = 'mapping_interrupted';
+      await refreshAfterInterruption();
+      rounds.push(round);
+      break;
+    }
+    try { inventories = mapped.inventories ?? await readInventories(settings); }
+    catch (error) {
+      round.errorType = String(error?.name ?? 'Error').slice(0, 80);
+      status = 'inventory_error';
+      await refreshAfterInterruption();
+      rounds.push(round);
+      break;
+    }
     if (config.campaignReview !== false && inventories.some((item) =>
       (item.inventory.claimStanding?.candidate ?? 0) > 0)) {
-      const reviewed = await review(settings);
+      let reviewed;
+      try { reviewed = await review(settings); }
+      catch (error) {
+        round.claimReviewStatus = 'error';
+        round.errorType = String(error?.name ?? 'Error').slice(0, 80);
+        status = 'claim_review_error';
+        await refreshAfterInterruption();
+        rounds.push(round);
+        break;
+      }
       round.claimReviewStatus = reviewed.status;
       round.claimReviewsDelegated = reviewed.reviewsDelegated ?? 0;
       if (reviewed.status !== 'done') {
         status = 'claim_review_interrupted';
+        await refreshAfterInterruption();
         rounds.push(round);
         break;
       }
     }
     if (config.campaignCaseReview !== false && inventories.some((item) =>
       (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
-      const reviewed = await caseReview(settings);
+      let reviewed;
+      try { reviewed = await caseReview(settings); }
+      catch (error) {
+        round.caseReviewStatus = 'error';
+        round.errorType = String(error?.name ?? 'Error').slice(0, 80);
+        status = 'case_review_error';
+        await refreshAfterInterruption();
+        rounds.push(round);
+        break;
+      }
       round.caseReviewStatus = reviewed.status;
       round.caseReviewsDelegated = reviewed.reviewsDelegated ?? 0;
       if (reviewed.status !== 'done') {
         status = 'case_review_interrupted';
+        await refreshAfterInterruption();
         rounds.push(round);
         break;
       }
     }
-    inventories = await readInventories(settings);
+    try { inventories = await readInventories(settings); }
+    catch (error) {
+      round.errorType = String(error?.name ?? 'Error').slice(0, 80);
+      round.inventoryRefresh = 'unavailable';
+      status = 'inventory_error';
+      rounds.push(round);
+      break;
+    }
     const current = structuralSignature(inventories);
+    const currentEffort = evidenceEffortSignature(inventories);
     round.structuralProgress = current !== signature;
-    idle = round.structuralProgress ? 0 : idle + 1;
+    round.evidenceEffortProgress = currentEffort !== effort;
+    idle = round.structuralProgress || round.evidenceEffortProgress ? 0 : idle + 1;
     signature = current;
+    effort = currentEffort;
     rounds.push(round);
     if (idle >= maxIdle) {
       status = 'stalled';
@@ -165,7 +246,7 @@ async function main() {
   config.goal = { domains: process.argv[3].split(',').map((item) => item.trim()).filter(Boolean) };
   const result = await runMappingCampaign(config);
   process.stdout.write(JSON.stringify(result) + '\n');
-  if (result.status.endsWith('_interrupted')) process.exitCode = 1;
+  if (result.status.endsWith('_interrupted') || result.status.endsWith('_error')) process.exitCode = 1;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
