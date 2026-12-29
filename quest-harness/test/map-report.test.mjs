@@ -89,3 +89,25 @@ test('modified or foreign handoff is refused before rendering', () => {
     .digest('hex');
   assert.throws(() => renderMapReport(other), /Unexpected handoff origin/);
 });
+
+test('report shows superseded lineage without double counting its case source', () => {
+  const handoff = fixture();
+  handoff.inventory.total = 1;
+  handoff.inventory.counts = { observed_unmapped: 1, superseded: 1 };
+  handoff.inventory.cases[0].status = 'superseded';
+  handoff.inventory.cases[0].supersededBy = 'quest_case_split:split_fixture';
+  handoff.inventory.cases.push({
+    ...handoff.inventory.cases[0], id: 'coverage_case:child',
+    sourceId: 'home.amendments-empty.part_01_abcdef1234',
+    status: 'observed_unmapped', derivedFrom: 'coverage_case:entry',
+    supersededBy: null,
+  });
+  const { fingerprintSha256: previous, ...body } = handoff;
+  handoff.fingerprintSha256 = createHash('sha256')
+    .update(JSON.stringify(body)).digest('hex');
+  const report = renderMapReport(handoff);
+  assert.match(report, /Superseded parent cases \| 1/);
+  assert.match(report, /coverage_case:entry/);
+  assert.match(report, /quest_case_split:split_fixture/);
+  assert.match(report, /home\.amendments-empty\.part_01_abcdef1234/);
+});
