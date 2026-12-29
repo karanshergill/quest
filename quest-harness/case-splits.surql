@@ -26,3 +26,14 @@ DEFINE FIELD OVERWRITE derived_from ON coverage_case TYPE option<record<coverage
   REFERENCE ON DELETE REJECT COMMENT "Immutable parent for a reviewed evidence partition.";
 DEFINE FIELD OVERWRITE superseded_by ON coverage_case TYPE option<record<quest_case_split>>
   REFERENCE ON DELETE REJECT COMMENT "Reviewed split retaining this original aggregate and its evidence.";
+
+-- Mirror the active-denominator report for existing databases upgraded in place.
+DEFINE FUNCTION OVERWRITE fn::coverage_report($app: record<application>, $sc: record<mapping_scope>) -> object {
+  LET $cases = SELECT id, source_id, area, label, context, observed_context, status, evidence, evidence_refs, map_records, derived_from, superseded_by, reason, reviewer, checked_at FROM coverage_case WHERE application = $app AND scope = $sc ORDER BY source_id;
+  LET $active = $cases.filter(|$x| $x.status != 'superseded');
+  LET $open = $active.filter(|$x| $x.status NOT IN ['reconciled','excluded']);
+  LET $bad = $cases.filter(|$x| $x.status = 'reconciled' AND ($x.map_records.len() = 0 OR ($x.evidence_refs ?? []).len() = 0 OR $x.observed_context = NONE OR !$x.observed_context.exists() OR $x.map_records.any(|$r| !$r.exists()) OR ($x.evidence_refs ?? []).any(|$r| !$r.exists())));
+  LET $bad_exclusions = $cases.filter(|$x| $x.status = 'excluded' AND ($x.reason = NONE OR $x.reviewer = NONE));
+  LET $bad_supersession = $cases.filter(|$x| $x.status = 'superseded' AND ($x.superseded_by = NONE OR !$x.superseded_by.exists()));
+  { application: $app, scope: $sc, total: $active.len(), total_records: $cases.len(), superseded: $cases.filter(|$x| $x.status = 'superseded').len(), db_ready: $active.len() > 0 AND $open.len() = 0 AND $bad.len() = 0 AND $bad_exclusions.len() = 0 AND $bad_supersession.len() = 0, reconciled: $active.filter(|$x| $x.status = 'reconciled').len(), observed_unmapped: $active.filter(|$x| $x.status = 'observed_unmapped').len(), unvisited: $active.filter(|$x| $x.status = 'unvisited').len(), blocked: $active.filter(|$x| $x.status = 'blocked').len(), excluded: $active.filter(|$x| $x.status = 'excluded').len(), unresolved: $open, invalid_reconciliation: $bad, invalid_exclusion: $bad_exclusions, invalid_supersession: $bad_supersession }
+} COMMENT 'Inventory progress. Use fn::review_mapping and external evidence verification for acceptance.';
