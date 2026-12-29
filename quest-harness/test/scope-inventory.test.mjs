@@ -60,7 +60,7 @@ test('inventory counts only claims supporting evidence linked to its scoped case
   } });
   assert.equal(inventory.bootstrapNeeded, false);
   assert.deepEqual(inventory.counts, { reconciled: 0, observed_unmapped: 1,
-    unvisited: 1, blocked: 0, excluded: 0 });
+    unvisited: 1, blocked: 0, excluded: 0, superseded: 0 });
   assert.equal(inventory.checkMap.number, 0);
   assert.equal(inventory.gaps.number, 1);
   assert.equal(inventory.claimStanding.candidate, 1);
