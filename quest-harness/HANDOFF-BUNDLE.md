@@ -32,8 +32,21 @@ page text, and includes before and after captures for an interaction:
 
 ```sh
 node handoff-bundle.mjs index --bundle /private/review.bundle.gz
+node handoff-bundle.mjs controls --bundle /private/review.bundle.gz
 node handoff-bundle.mjs trace --bundle /private/review.bundle.gz --id claim:ID
 ```
+
+The offline `controls` output lists every control key derived from verified
+bundled snapshots within its explicit budgets, with route, role, disabled and
+enabled observations, seen evidence IDs, and performed receipt IDs. A control
+with `seen_only` status was observed but has no attributable action receipt.
+`attempt_receipt` means an action was recorded against the control; it does
+not establish its effect. Valid actions whose target ref cannot be matched to
+the verified before capture are separately counted as unattributed. The
+output has no labels, form values, raw queries, or page text. Counts and
+`omissions` state skipped captures, receipts, parser or evidence limits and
+source truncation; `truncated` remains true when the index cannot account for
+all bundled evidence. It does not assert application completeness.
 
 To inspect one exact raw capture, extract it to a private path. Extraction
 requires a handoff artifact ID and creates a `0600` file without overwriting
