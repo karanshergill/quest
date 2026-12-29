@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { structuralSignature, summarizeCampaignInventories,
-  runMappingCampaign } from '../mapping-campaign.mjs';
+import { structuralSignature, evidenceEffortSignature,
+  summarizeCampaignInventories, runMappingCampaign } from '../mapping-campaign.mjs';
 
 function inventory(status = 'observed_unmapped', candidate = 1) {
   return { domain: 'fixture.example', inventory: {
@@ -70,4 +70,62 @@ test('campaign reports an interrupted Pi goal without calling reviewers', async 
   assert.equal(result.status, 'mapping_interrupted');
   assert.equal(result.rounds.length, 1);
   assert.equal(reviewCalled, false);
+});
+
+
+test('campaign counts case-linked evidence and performed action effort without false structural novelty', async () => {
+  let mapped = 0;
+  let current = inventory('observed_unmapped', 0);
+  const baseline = evidenceEffortSignature([current]);
+  const result = await runMappingCampaign({ ...config,
+    maxMappingRounds: 4, maxIdleMappingRounds: 1,
+    campaignReview: false, campaignCaseReview: false }, {
+    map: async () => {
+      mapped++;
+      if (mapped === 1) {
+        current = inventory('observed_unmapped', 0);
+        current.inventory.cases[0].evidenceCount = 2;
+        current.inventory.frontier.linkedInteractions = 1;
+        current.inventory.frontier.interactionsTotal = 1;
+      }
+      return { status: 'done', inventories: [current] };
+    },
+    readInventories: async () => [current],
+  });
+  assert.notEqual(evidenceEffortSignature([current]), baseline);
+  assert.equal(result.status, 'stalled');
+  assert.equal(mapped, 2);
+  assert.equal(result.rounds[0].structuralProgress, false);
+  assert.equal(result.rounds[0].evidenceEffortProgress, true);
+  assert.equal(result.rounds[1].evidenceEffortProgress, false);
+});
+
+test('interrupted mapper refreshes inventory after partial database writes', async () => {
+  let current = inventory();
+  const result = await runMappingCampaign(config, {
+    map: async () => {
+      current = inventory('reconciled', 0);
+      return { status: 'paused', runId: 'partial' };
+    },
+    readInventories: async () => [current],
+  });
+  assert.equal(result.status, 'mapping_interrupted');
+  assert.equal(result.rounds[0].inventoryRefresh, 'fresh');
+  assert.equal(result.inventory[0].statuses.reconciled, 1);
+});
+
+test('review exception yields a bounded partial campaign summary', async () => {
+  let current = inventory();
+  const result = await runMappingCampaign(config, {
+    map: async () => ({ status: 'done', inventories: [current] }),
+    review: async () => {
+      current = inventory('reconciled', 0);
+      throw new Error('fixture review failure');
+    },
+    readInventories: async () => [current],
+  });
+  assert.equal(result.status, 'claim_review_error');
+  assert.equal(result.rounds[0].errorType, 'Error');
+  assert.equal(result.rounds[0].inventoryRefresh, 'fresh');
+  assert.equal(result.inventory[0].statuses.reconciled, 1);
 });
