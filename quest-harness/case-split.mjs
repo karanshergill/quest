@@ -14,6 +14,7 @@ const REVIEW_JOB = /^quest_[a-f0-9]{24}\.case_[a-f0-9]{20}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const MAX_EVIDENCE = 300;
 const MAX_ASSET = 16 * 1024 * 1024;
+const MAX_TOTAL_ASSETS = 256 * 1024 * 1024;
 const q = JSON.stringify;
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const id = (value) => typeof value === 'string' ? value :
@@ -90,7 +91,8 @@ async function verifyArtifact(root, row) {
   if (bytes.length !== info.size || hash(bytes) !== row.sha256) {
     throw new Error('Artifact bytes disagree with recorded SHA-256');
   }
-  return { id: id(row.id), sha256: row.sha256, reference: row.reference };
+  return { id: id(row.id), sha256: row.sha256, reference: row.reference,
+    byteLength: bytes.length };
 }
 
 /** Internal verified state; never return artifact paths or snapshot values to Pi. */
@@ -156,11 +158,15 @@ async function readSplitState(config, sourceId) {
   if (artifacts.length !== capturedIds.length) throw new Error('Captured artifact index is incomplete');
   const root = await realpath(config.evidenceRoot);
   const verified = [];
+  let verifiedBytes = 0;
   for (const row of artifacts) {
     if (id(row.application) !== app || !capturedIds.includes(id(row.id))) {
       throw new Error('Captured artifact is outside the exact application');
     }
-    verified.push(await verifyArtifact(root, row));
+    const asset = await verifyArtifact(root, row);
+    verifiedBytes += asset.byteLength;
+    if (verifiedBytes > MAX_TOTAL_ASSETS) throw new Error('Verified artifact budget exceeded');
+    verified.push(asset);
   }
   const byArtifact = new Map(verified.map((row) => [row.id, row]));
   for (const edge of links) {
@@ -246,6 +252,7 @@ export async function inspectCaseSplit(raw, parentSourceId) {
       'Unverified artifact metadata', 'Artifact outside private evidence root',
       'Artifact is not a bounded regular file', 'Artifact symlink or root escape',
       'Artifact bytes disagree with recorded SHA-256',
+      'Verified artifact budget exceeded',
       'Capture edge disagrees with verified artifact',
       'Observation screenshot or snapshot edge is missing or ambiguous',
       'Performed interaction receipt is missing or ambiguous',
