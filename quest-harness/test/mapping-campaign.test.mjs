@@ -30,6 +30,16 @@ test('structural signature ignores duplicate raw evidence and candidate volume',
   assert.equal(summarizeCampaignInventories([first])[0].candidateClaims, 1);
 });
 
+test('structural signature includes late state page fingerprint', () => {
+  const first = inventory();
+  const second = inventory();
+  first.inventory.frontier.stateCount = 60;
+  second.inventory.frontier.stateCount = 60;
+  first.inventory.frontier.stateFingerprint = 'a'.repeat(64);
+  second.inventory.frontier.stateFingerprint = 'b'.repeat(64);
+  assert.notEqual(structuralSignature([first]), structuralSignature([second]));
+});
+
 test('campaign delegates bounded Pi mapping and browser-free reviews from domains alone', async () => {
   let mapped = 0, claims = 0, cases = 0, reads = 0;
   let current = inventory();
