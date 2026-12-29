@@ -53,6 +53,7 @@ export function deriveOfflineControlCoverage(handoff, assets) {
   let attributedAttemptCount = 0;
   let unattributedAttemptCount = 0;
   let totalStoredIds = 0;
+  let controlKeyCount = 0;
 
   const appendEvidence = (lead, field, countField, id) => {
     lead[countField]++;
@@ -98,7 +99,7 @@ export function deriveOfflineControlCoverage(handoff, assets) {
       if (item.ref) refToKey.set(item.ref, key);
       let lead = leads.get(key);
       if (!lead) {
-        if ([...routes.values()].reduce((sum, map) => sum + map.size, 0) >= MAX_KEYS) {
+        if (controlKeyCount >= MAX_KEYS) {
           omittedControlOccurrences++;
           continue;
         }
@@ -107,6 +108,7 @@ export function deriveOfflineControlCoverage(handoff, assets) {
           status: 'seen_only', seenEvidenceCount: 0, seenEvidenceIds: [],
           attemptedReceiptCount: 0, attemptedReceiptEvidenceIds: [] };
         leads.set(key, lead);
+        controlKeyCount++;
       }
       lead.disabledSeen ||= item.disabled;
       lead.enabledSeen ||= !item.disabled;
