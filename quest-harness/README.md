@@ -207,7 +207,11 @@ node review-only.mjs --domains work.mercor.com
 Only the domain list is public input. The reviewer uses the private Pi, SurrealDB,
 and evidence directory settings. It reads the scoped candidate queue, skips claims
 with recorded declined or inconclusive decisions by default, and delegates at
-most `maxReviewsPerGoal` independent reviewer children. Verified artifact hashes
+most `maxReviewsPerGoal` independent reviewer children. When an unreconciled
+proposed case has candidate direct claims, the scoped queue presents those
+claims first. It falls back to other case-linked candidates when the proposed
+case queue is exhausted. Priority changes scheduling only; each claim still
+requires its own artifact-backed independent decision. Verified artifact hashes
 are exposed to those children along with redacted snapshot excerpts. The run
 may accept narrow observed claims or record scoped nonacceptance decisions; it
 never reopens the browser or reconciles coverage cases. A private operator can
