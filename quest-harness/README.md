@@ -215,8 +215,8 @@ node mapping-campaign.mjs --domains work.mercor.com
 
 The main Pi root selects mapping slices and deploys mapper children in each
 round. The scheduler repeats root goals within a private round and idle budget,
-then launches browser-free claim review, reviewed case splitting, and case
-contract review in that order. It stops with a provisional status such as
+then launches browser-free claim review, reviewed case splitting, stored-evidence
+case proposals, and independent contract review in that order. It stops with a provisional status such as
 `stalled` or `budget_exhausted`, not a claim of whole-app coverage. The
 operator config can set `maxMappingRounds`, `maxIdleMappingRounds`,
 `maxReviewsPerGoal`, and `maxCasesPerReviewGoal`. An interrupted phase
@@ -233,6 +233,7 @@ claim by itself never closes a case. Run the phases separately when needed:
 ```sh
 node review-only.mjs --domains work.mercor.com
 node case-split-cli.mjs --domains work.mercor.com
+node case-proposal-only.mjs --domains work.mercor.com
 node case-review-only.mjs --domains work.mercor.com
 ```
 
