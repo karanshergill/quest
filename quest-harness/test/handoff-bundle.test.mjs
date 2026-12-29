@@ -29,7 +29,7 @@ function handoff(root, image, snapshot) {
     definitions: { features: [{ id: 'feature:home', name: 'Home' }],
       screens: [], states: [], actions: [] },
     graph: { instanceOf: [], hasScreen: [], offers: [], leadsTo: [] },
-    observations: [{ id: 'ui_observation:first', sourceId: 'job/first',
+    observations: [{ id: 'ui_observation:first', sourceId: '[long value]/first',
       routeKey: '/home', observedAt: at, linkedToCase: true }], interactions: [],
     captures: [{ id: 'captured_in:image', in: 'ui_observation:first',
       out: 'artifact:image', position: 'screenshot', content: { sha256: sha(image) } },
@@ -130,7 +130,7 @@ test('rejects foreign domain, changed bytes, unsafe path, and absent sidecar evi
     altered.snapshotSha256 = '0'.repeat(64);
     await writeFile(sidecar, JSON.stringify(altered));
     await assert.rejects(createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
-      destination: fx.destination }), /sidecar disagrees/);
+      destination: fx.destination }), /sidecar digest differs/);
     await rm(sidecar);
     const made = await createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
       destination: fx.destination });

@@ -181,15 +181,18 @@ export async function createHandoffBundle({ handoff, evidenceRoot, destination, 
     let record;
     try { record = JSON.parse(sidecar.bytes.toString('utf8')); }
     catch { fail('Capture sidecar is not valid JSON'); }
-    const sourcePart = observation.sourceId?.split('/').at(-1);
-    const sidecarUrl = new URL(record.url);
-    if (record.sourceId !== sourcePart || sidecarUrl.origin !== handoff.origin ||
-        record.screenshotSha256 !== imageAsset.sha256 ||
-        record.snapshotSha256 !== treeAsset.sha256 ||
-        await realpath(record.screenshotPath) !== await realpath(path.join(root, imageAsset.relativePath)) ||
-        await realpath(record.snapshotPath) !== await realpath(path.join(root, treeAsset.relativePath)) ||
-        (observation.observedAt && Date.parse(record.capturedAt) !== Date.parse(observation.observedAt))) {
-      fail('Capture sidecar disagrees with the scoped observation');
+    if (record.sourceId !== path.basename(imageAsset.relativePath, '.png')) {
+      fail('Capture sidecar source ID differs from its artifact filename');
+    }
+    if (new URL(record.url).origin !== handoff.origin) fail('Capture sidecar origin differs from scope');
+    if (record.screenshotSha256 !== imageAsset.sha256 ||
+        record.snapshotSha256 !== treeAsset.sha256) fail('Capture sidecar digest differs from artifact');
+    if (await realpath(record.screenshotPath) !== await realpath(path.join(root, imageAsset.relativePath)) ||
+        await realpath(record.snapshotPath) !== await realpath(path.join(root, treeAsset.relativePath))) {
+      fail('Capture sidecar path differs from its artifact pair');
+    }
+    if (observation.observedAt && Date.parse(record.capturedAt) !== Date.parse(observation.observedAt)) {
+      fail('Capture sidecar timestamp differs from observation');
     }
     add(asset(`sidecar:${observation.id}`, 'capture-sidecar', relative, sidecar.bytes));
     sidecarCount++;
@@ -325,7 +328,7 @@ export async function verifyHandoffBundle(filename) {
     const image = index.get(links.find((edge) => edge.position === 'screenshot')?.out);
     const tree = index.get(links.find((edge) => edge.position === 'accessibility snapshot')?.out);
     const observation = handoff.observations.find((item) => item.id === observationId);
-    if (!image || !tree || record.sourceId !== observation.sourceId?.split('/').at(-1) ||
+    if (!image || !tree || record.sourceId !== path.basename(image.relativePath, '.png') ||
         (observation.observedAt && Date.parse(record.capturedAt) !== Date.parse(observation.observedAt)) ||
         path.basename(record.screenshotPath ?? '') !== path.basename(image.relativePath) ||
         path.basename(record.snapshotPath ?? '') !== path.basename(tree.relativePath) ||
