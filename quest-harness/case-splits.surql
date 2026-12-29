@@ -11,6 +11,7 @@ DEFINE FIELD OVERWRITE evidence_refs ON quest_case_split TYPE array<record<ui_ob
 DEFINE FIELD OVERWRITE assignments ON quest_case_split TYPE array<object> FLEXIBLE READONLY;
 DEFINE FIELD OVERWRITE parent_evidence_sha256 ON quest_case_split TYPE string READONLY ASSERT $value = /^[a-f0-9]{64}$/;
 DEFINE FIELD OVERWRITE assignment_sha256 ON quest_case_split TYPE string READONLY ASSERT $value = /^[a-f0-9]{64}$/;
+DEFINE FIELD OVERWRITE request_sha256 ON quest_case_split TYPE string READONLY ASSERT $value = /^[a-f0-9]{64}$/;
 DEFINE FIELD OVERWRITE verified_artifact_sha256 ON quest_case_split TYPE string READONLY ASSERT $value = /^[a-f0-9]{64}$/;
 DEFINE FIELD OVERWRITE reason ON quest_case_split TYPE string READONLY ASSERT string::len($value) >= 40 AND string::len($value) <= 400;
 DEFINE FIELD OVERWRITE prior_review_refs ON quest_case_split TYPE array<record<quest_case_contract_review>> REFERENCE ON DELETE REJECT READONLY;
