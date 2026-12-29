@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordMapPresence } from '../mapper-db.mjs';
+import { recordMapUiTransition } from '../mapper-transition.mjs';
 import { recordMapCaseProgress } from '../mapper-case.mjs';
 import { inspectCaseSplit, recordCaseSplit, readCaseSplitQueue } from '../case-split.mjs';
 
@@ -72,7 +73,8 @@ try {
     username: 'root', password, applicationId: 'fixture', contextId: 'fixture',
     scopeId: 'fixture', jobId, caseIds: ['fixture.aggregate'], evidenceRoot: temp,
     allowedOrigin: 'https://fixture.invalid', requireManifest: true };
-  const captures = [];
+  const captures = [], manifests = [];
+  const now = Date.now();
   for (let n = 1; n <= 3; n++) {
     const sourceId = 'state-' + n, heading = 'Fixture state number ' + n;
     const screenshot = Buffer.from('fixture screenshot ' + n);
@@ -82,14 +84,36 @@ try {
     await writeFile(screenshotPath, screenshot);
     await writeFile(snapshotPath, snapshot);
     const manifest = { sourceId, url: 'https://fixture.invalid/state-' + n,
-      title: heading, capturedAt: new Date(Date.now() - n * 1000).toISOString(),
+      title: heading, capturedAt: new Date(now - (n === 1 ? 20000 : n === 2 ? 10000 : 5000)).toISOString(),
       screenshotPath, screenshotSha256: sha(screenshot),
       snapshotPath, snapshotSha256: sha(snapshot) };
     await writeFile(path.join(jobDir, sourceId + '.json'), JSON.stringify(manifest));
+    manifests.push(manifest);
     captures.push(await recordMapPresence(config, { ...manifest,
       screenId: 'fixture', stateSlug: 'state-' + n, stateName: heading }));
   }
-  const evidenceIds = captures.map((row) => row.observation);
+  const transitions = [];
+  for (let n = 2; n <= 3; n++) {
+    const interactionId = 'open-state-' + n;
+    const receipt = { interactionId, beforeSourceId: 'state-1',
+      status: 'performed', action: 'click', selector: 'button.state-' + n,
+      url: manifests[0].url, resultUrl: manifests[n - 1].url,
+      performedAt: new Date(now - (n === 2 ? 15000 : 12000)).toISOString() };
+    const bytes = Buffer.from(JSON.stringify(receipt));
+    const receiptPath = path.join(jobDir, interactionId + '.interaction.json');
+    await writeFile(receiptPath, bytes);
+    transitions.push(await recordMapUiTransition(config, {
+      interactionId, beforeSourceId: 'state-1', afterSourceId: 'state-' + n,
+      beforeObservationId: captures[0].observation.split(':')[1],
+      afterObservationId: captures[n - 1].observation.split(':')[1],
+      beforeStateId: captures[0].state.split(':')[1],
+      afterStateId: captures[n - 1].state.split(':')[1],
+      actionSlug: interactionId, actionName: 'Open fixture state ' + n,
+      interactionReceiptPath: receiptPath, interactionReceiptSha256: sha(bytes),
+    }));
+  }
+  const evidenceIds = [...captures.map((row) => row.observation),
+    ...transitions.map((row) => row.interaction)];
   await recordMapCaseProgress(config, { caseSourceId: 'fixture.aggregate', evidenceIds });
   const plan = { applicationId: 'fixture', scopeId: 'fixture', contextId: 'fixture' };
   const queue = await readCaseSplitQueue({ ...config }, 'fixture.invalid', plan);
@@ -104,8 +128,9 @@ try {
   await writeFile(firstScreenshot, Buffer.from('fixture screenshot 1'));
   const inspected = await inspectCaseSplit(reviewConfig, 'fixture.aggregate');
   assert.equal(inspected.eligible, true, JSON.stringify(inspected.blockers));
-  assert.equal(inspected.verifiedArtifactCount, 6);
-  assert.equal(inspected.suggestedChildren.length, 3);
+  assert.equal(inspected.verifiedArtifactCount, 8);
+  assert.equal(inspected.suggestedChildren.length, 2);
+  assert.equal(inspected.suggestedChildren.every((child) => child.observationIds[0] === captures[0].observation), true);
   const children = inspected.suggestedChildren.map((child, index) => ({
     ...child, label: 'Observed fixture state number ' + (index + 1),
   }));
@@ -117,11 +142,12 @@ try {
     ...input, reviewedEvidenceIds: evidenceIds.slice(1),
   }), /complete verified parent evidence/);
   await assert.rejects(recordCaseSplit(reviewConfig, {
-    ...input, children: children.slice(0, 2),
+    ...input, children: [children[0], { kind: 'path', label: 'Observed fixture state three',
+      observationIds: [captures[2].observation], interactionIds: [], evidenceIds: [] }],
   }), /account for every parent evidence/);
   const result = await recordCaseSplit(reviewConfig, input);
   assert.equal(result.status, 'split');
-  assert.equal(result.childCaseIds.length, 3);
+  assert.equal(result.childCaseIds.length, 2);
   const repeat = await recordCaseSplit(reviewConfig, input);
   assert.equal(repeat.status, 'already_split');
   const [parentRows, childRows, splitRows, reportRows, checks] = await query(
@@ -132,17 +158,17 @@ try {
     'RETURN fn::check_map(NONE, { scope: mapping_scope:fixture });');
   assert.equal(parentRows[0].status, 'superseded');
   assert.equal(String(parentRows[0].superseded_by), result.splitId);
-  assert.equal(parentRows[0].evidence_refs.length, 3);
-  assert.equal(childRows.length, 3);
+  assert.equal(parentRows[0].evidence_refs.length, 5);
+  assert.equal(childRows.length, 2);
   assert.equal(childRows.every((row) => row.status === 'observed_unmapped' &&
     String(row.derived_from) === 'coverage_case:fixture_aggregate'), true);
-  assert.equal(splitRows[0].children.length, 3);
-  assert.equal(splitRows[0].evidence_refs.length, 3);
+  assert.equal(splitRows[0].children.length, 2);
+  assert.equal(splitRows[0].evidence_refs.length, 5);
   const report = Array.isArray(reportRows) ? reportRows[0] : reportRows;
-  assert.equal(report.total, 4);
-  assert.equal(report.total_records, 5);
+  assert.equal(report.total, 3);
+  assert.equal(report.total_records, 4);
   assert.equal(report.superseded, 1);
-  assert.equal(report.observed_unmapped, 3);
+  assert.equal(report.observed_unmapped, 2);
   assert.equal(report.unvisited, 1);
   assert.equal(report.db_ready, false);
   assert.equal((Array.isArray(checks) ? checks[0] : checks).number, 0);
