@@ -261,6 +261,7 @@ export async function readCaseContractInputs(raw, caseSourceId, {
     const suggestedQuote = name && name.length >= 12 && name.length <= 160 &&
       redacted(name) === name && snapshot.toLowerCase().includes(name.toLowerCase()) ?
       name : null;
+    if (!suggestedQuote) blockers.push('verified_visible_quote_unavailable:' + observationId);
     return { observationId, stateId, claimId: claimId ?? null,
       stateName: name, suggestedQuote,
       snapshotSha256: review?.previews[0]?.snapshotSha256 ?? null,
@@ -410,8 +411,31 @@ export async function inspectCaseContract(raw, caseSourceId, {
       blockers.push('proposed_action_not_supported_by_verified_receipt');
       continue;
     }
+    const beforeStateId = checked.proposal.states.find((state) =>
+      state.observationId === action.beforeObservationId)?.stateId;
+    const afterStateId = checked.proposal.states.find((state) =>
+      state.observationId === action.afterObservationId)?.stateId;
+    const leadId = review.coveredIds.find((value) => value.startsWith('leads_to:'));
+    const offerId = review.coveredIds.find((value) => value.startsWith('offers:'));
+    if (!leadId || !offerId || !beforeStateId || !afterStateId) {
+      blockers.push('transition_states_do_not_match_proposed_presence_states');
+      continue;
+    }
+    const [leadRows, offerRows] = await sql(config, [
+      'SELECT in, out, cause FROM ' + leadId,
+      'SELECT in, out FROM ' + offerId,
+    ].join(';\n') + ';');
+    const lead = first(leadRows), offer = first(offerRows);
+    if (leadRows.length !== 1 || offerRows.length !== 1 ||
+        id(lead.in) !== beforeStateId || id(lead.out) !== afterStateId ||
+        id(lead.cause) !== action.actionId || id(offer.in) !== beforeStateId ||
+        id(offer.out) !== action.actionId) {
+      blockers.push('transition_states_do_not_match_proposed_presence_states');
+      continue;
+    }
     actions.push({ ...action, actionName: review.definitions.find((entry) =>
       entry.id === action.actionId)?.name ?? null,
+    leadId, offerId, beforeStateId, afterStateId,
     receiptSha256: review.action.receiptSha256,
     beforeUrl: review.action.beforeUrl, afterUrl: review.action.afterUrl });
   }
@@ -580,6 +604,18 @@ export async function acceptCaseContract(raw, args, options = {}) {
         ' OR array::sort($covers_' + name + '.map(|$x| $x.out)) != ' +
           recordList(sorted(item.coveredIds)) +
         ' { THROW "Claim support, standing, or covers changed" }');
+  }
+  for (const action of review.actions) {
+    const name = digest(action.interactionId).slice(0, 8);
+    statements.push(
+      'LET $lead_' + name + ' = SELECT in, out, cause FROM ' + action.leadId,
+      'LET $offer_' + name + ' = SELECT in, out FROM ' + action.offerId,
+      'IF $lead_' + name + '.len() != 1 OR $lead_' + name + '[0].in != ' +
+        action.beforeStateId + ' OR $lead_' + name + '[0].out != ' +
+        action.afterStateId + ' OR $lead_' + name + '[0].cause != ' +
+        action.actionId + ' OR $offer_' + name + '.len() != 1 OR $offer_' + name +
+        '[0].in != ' + action.beforeStateId + ' OR $offer_' + name + '[0].out != ' +
+        action.actionId + ' { THROW "Transition state binding changed" }');
   }
   statements.push(
     'LET $captures = SELECT id FROM captured_in WHERE in IN ' + recordList(review.evidenceIds),
