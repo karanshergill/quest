@@ -167,9 +167,17 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
     inventory.frontier.controls = { status: 'verified_leads', routeCount: 1,
       routes: [{ key: '/profile?tab=location', controlCount: 1,
         capturesWithoutParsedControls: 0, controlsTruncated: false,
+        attributedAttemptCount: 1, unattributedAttemptCount: 1,
+        unattributedInteractionEvidenceIds: ['interaction_occurrence:map_legacy'],
         controls: [{ key: 'a'.repeat(20), role: 'button',
           label: 'Edit secret@example.com', disabled: false,
-          riskHint: 'unknown_effect', evidenceIds: ['ui_observation:map_first'] }] }],
+          riskHint: 'unknown_effect', evidenceIds: ['ui_observation:map_first'],
+          attemptedReceiptCount: 1,
+          attemptedReceiptEvidenceIds: ['interaction_occurrence:map_action'] }] }],
+      attributedAttemptCount: 1, unattributedAttemptCount: 1,
+      unattributedInteractions: [{ evidenceId: 'interaction_occurrence:map_legacy',
+        routeKey: '/profile?tab=location',
+        reason: 'control_not_attributable_from_before_capture' }],
       ambiguousInteractions: [], failures: { count: 0, sample: [] },
       observationsScanned: 1, observationsVerified: 1,
       sourceTruncated: true, sourceWindow: { observationLimit: 160,
@@ -203,6 +211,13 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
       'Verified visible location for [email]');
     assert.equal(reviewed.inventory.frontier.controls.routes[0].controls[0].label,
       'Edit [email]');
+    assert.equal(reviewed.inventory.frontier.controls.attributedAttemptCount, 1);
+    assert.equal(reviewed.inventory.frontier.controls.unattributedAttemptCount, 1);
+    assert.equal(reviewed.inventory.frontier.controls.routes[0].controls[0].attemptedReceiptCount, 1);
+    assert.deepEqual(reviewed.inventory.frontier.controls.routes[0].controls[0].attemptedReceiptEvidenceIds,
+      ['interaction_occurrence:map_action']);
+    assert.equal(reviewed.inventory.frontier.controls.unattributedInteractions[0].evidenceId,
+      'interaction_occurrence:map_legacy');
     assert.equal(reviewed.inventory.frontier.controls.sourceTruncated, true);
     assert.deepEqual(reviewed.inventory.frontier.controls.sourceWindow, {
       observationLimit: 160, observationsOmittedAtLeast: 18,
