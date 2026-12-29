@@ -47,3 +47,20 @@ test('new captures are deferred while a frozen route cursor advances', async () 
   assert.equal(fresh.controlCount, 28);
   assert.equal(fresh.verification.newerEvidenceDeferred, false);
 });
+
+test('a budget-limited source scan never issues a complete control cursor', async () => {
+  const result = await readVerifiedControlPage({
+    operator: {}, domain: 'fixture.example', routeKey: '/explore',
+    now: () => '2026-01-01T00:00:00.000Z',
+    readFrontier: async () => ({
+      scopeId: 'mapping_scope:fixture', sourceTruncated: true,
+      sourceWindow: { observationLimit: 4096, observationsOmittedAtLeast: 1 },
+      sourceCursor: { observations: 'ui_observation:obs_4095', interactions: null },
+      routes: [],
+    }),
+  });
+  assert.equal(result.status, 'source_incomplete');
+  assert.deepEqual(result.controls, []);
+  assert.equal(result.restartCursor, 'start');
+  assert.equal(result.sourceCursor.observations, 'ui_observation:obs_4095');
+});
