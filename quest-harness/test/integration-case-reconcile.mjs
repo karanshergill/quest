@@ -58,6 +58,8 @@ try {
     await query(base, await readFile(path.join(project, file), 'utf8'));
   }
   await query(base, await readFile(path.join(project, 'quest-harness/review-decisions.surql'), 'utf8'));
+  await query(base, await readFile(path.join(project, 'quest-harness/case-contracts.surql'), 'utf8'));
+  await query(base, await readFile(path.join(project, 'quest-harness/case-splits.surql'), 'utf8'));
   await query(base, `
     CREATE application:fixture SET slug='fixture', name='Fixture';
     CREATE environment:fixture SET application=application:fixture, slug='fixture', name='Fixture';
