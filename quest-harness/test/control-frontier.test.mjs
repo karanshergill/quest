@@ -80,6 +80,10 @@ test('verified same-route controls and actions remain leads, not safe or complet
       [['click', true, 'requires_review']]);
     const filter = result.routes[0].controls.find((item) => item.label === 'Filter');
     assert.equal(result.ambiguousInteractions[0].attemptedControlKey, filter.key);
+    assert.equal(result.routes[0].attributedAttemptCount, 1);
+    assert.equal(result.routes[0].unattributedAttemptCount, 0);
+    assert.equal(filter.attemptedReceiptCount, 1);
+    assert.deepEqual(filter.attemptedReceiptEvidenceIds, [interaction.evidenceId]);
     assert.ok(result.routes[0].controls.every((item) => !Object.hasOwn(item, 'ref')));
     assert.equal(JSON.stringify(result).includes('secret@example.com'), false);
     assert.equal(JSON.stringify(result).includes('hidden'), false);
@@ -104,6 +108,72 @@ test('verified same-route controls and actions remain leads, not safe or complet
     assert.equal(tampered.observationsVerified, 1);
     assert.deepEqual(tampered.failures.map((item) => item.reason),
       ['hash_mismatch', 'missing_verified_endpoints']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('route-changing CSS action is attributed only with a verified target ref; legacy CSS stays unknown', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'quest-control-attribution-'));
+  const jobId = 'quest_fixture.attribution';
+  const dir = path.join(root, `job-${hash(jobId).slice(0, 16)}`);
+  await mkdir(dir);
+  const observations = [];
+  try {
+    for (const [part, url, tree] of [
+      ['before', `${origin}/explore`, '[e1] link "Explore"\\n[e2] button "Next"'],
+      ['after', `${origin}/destination`, '[e1] link "Home"'],
+    ]) {
+      const snapshotPath = path.join(dir, `${part}.snapshot.txt`);
+      const screenshotPath = path.join(dir, `${part}.png`);
+      const snapshot = Buffer.from(JSON.stringify({ tree }));
+      const screenshot = Buffer.from(`image-${part}`);
+      await writeFile(snapshotPath, snapshot);
+      await writeFile(screenshotPath, screenshot);
+      const manifest = { sourceId: part, url, snapshotPath, screenshotPath,
+        snapshotSha256: hash(snapshot), screenshotSha256: hash(screenshot) };
+      await writeFile(path.join(dir, `${part}.json`), JSON.stringify(manifest));
+      observations.push({ evidenceId: `ui_observation:map_${part}`,
+        sourceId: `${jobId}/${part}`, url, snapshotPath, screenshotPath,
+        snapshotSha256: manifest.snapshotSha256, screenshotSha256: manifest.screenshotSha256 });
+    }
+    const interactions = [];
+    for (const [part, selector, targetRef] of [
+      ['current', '#next', 'e2'], ['legacy', '#next', undefined],
+      ['mismatch', 'ref:e1', 'e2'],
+    ]) {
+      const receipt = { interactionId: part, beforeSourceId: 'before',
+        status: 'performed', url: observations[0].url,
+        resultUrl: observations[1].url, action: 'click', selector,
+        ...(targetRef ? { targetRef } : {}) };
+      const receiptPath = path.join(dir, `${part}.interaction.json`);
+      const bytes = Buffer.from(JSON.stringify(receipt));
+      await writeFile(receiptPath, bytes);
+      interactions.push({ evidenceId: `interaction_occurrence:map_${part}`,
+        sourceId: `${jobId}/${part}`,
+        beforeEvidenceId: observations[0].evidenceId,
+        afterEvidenceId: observations[1].evidenceId,
+        receiptPath, receiptSha256: hash(bytes) });
+    }
+    const result = await deriveControlFrontier({ origin, evidenceRoot: root,
+      observations, interactions });
+    const sourceRoute = result.routes.find((route) => route.key === '/explore');
+    const next = sourceRoute.controls.find((control) => control.label === 'Next');
+    assert.equal(sourceRoute.attributedAttemptCount, 1);
+    assert.equal(sourceRoute.unattributedAttemptCount, 1);
+    assert.deepEqual(next.attemptedReceiptEvidenceIds, ['interaction_occurrence:map_current']);
+    assert.equal(next.attemptedReceiptCount, 1);
+    assert.deepEqual(sourceRoute.unattributedInteractionEvidenceIds,
+      ['interaction_occurrence:map_legacy']);
+    assert.deepEqual(result.unattributedInteractions.map((item) => item.reason),
+      ['control_not_attributable_from_before_capture']);
+    assert.deepEqual(result.ambiguousInteractions, []);
+    assert.deepEqual(result.failures.map((item) => item.reason), ['unverified_receipt']);
+    assert.equal(JSON.stringify(result).includes('#next'), false);
+    const withoutActions = await deriveControlFrontier({ origin, evidenceRoot: root,
+      observations, interactions: [] });
+    assert.notEqual(sourceRoute.controlsFingerprint,
+      withoutActions.routes.find((route) => route.key === '/explore').controlsFingerprint);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
