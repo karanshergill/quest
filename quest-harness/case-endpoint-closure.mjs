@@ -354,6 +354,52 @@ export function endpointEvidenceGuards(proof) {
   return statements;
 }
 
+/** A finite, aggregate-safe vocabulary; never report raw error messages or paths. */
+export function endpointBlockerCode(error) {
+  if (['ENOENT', 'EACCES', 'ENOTDIR'].includes(error?.code)) return 'local_evidence_unavailable';
+  const codes = new Map([
+    ['Evidence lacks a bounded mapper job/source ID', 'source_id_invalid'],
+    ['Evidence has no valid timestamp', 'time_invalid'],
+    ['Evidence URL is outside exact origin', 'origin_mismatch'],
+    ['Unverified artifact metadata', 'artifact_metadata_invalid'],
+    ['Artifact is not a bounded regular file', 'artifact_file_invalid'],
+    ['Artifact escaped private evidence root', 'artifact_root_escape'],
+    ['Artifact SHA-256 mismatch', 'artifact_digest_mismatch'],
+    ['Capture artifacts are outside their mapper job directory', 'capture_job_directory_mismatch'],
+    ['Capture manifest is not a bounded regular file', 'manifest_file_invalid'],
+    ['Capture manifest path changed', 'manifest_path_changed'],
+    ['Capture manifest changed while reading', 'manifest_read_changed'],
+    ['Capture manifest disagrees with observation or artifact bytes', 'manifest_observation_mismatch'],
+    ['Case evidence is absent, duplicated, malformed, or beyond budget', 'case_evidence_invalid'],
+    ['Scoped interaction inventory is incomplete', 'interaction_inventory_incomplete'],
+    ['Interaction is outside exact actor or has invalid endpoints', 'interaction_scope_or_endpoint_invalid'],
+    ['Closed case evidence exceeds budget', 'closed_evidence_budget'],
+    ['Endpoint captures or direct claim inventory is incomplete', 'capture_or_claim_inventory_incomplete'],
+    ['Observation is outside exact actor or mapper source', 'observation_scope_invalid'],
+    ['Observation is outside its mapper session', 'observation_session_mismatch'],
+    ['Interaction lacks exact bracketing observations and direct live claim', 'action_claim_or_time_mismatch'],
+    ['Mapper session is missing or foreign', 'mapper_session_missing'],
+    ['Mapper session source disagrees with observation', 'mapper_session_source_mismatch'],
+    ['Capture edge set is incomplete or ambiguous', 'capture_edge_set_invalid'],
+    ['Captured artifact records are missing', 'artifact_index_incomplete'],
+    ['Captured artifact belongs to another application', 'artifact_application_mismatch'],
+    ['Verified artifact budget exceeded', 'artifact_budget'],
+    ['Observation screenshot or snapshot capture is ambiguous', 'observation_capture_ambiguous'],
+    ['Observation capture digest disagrees with artifact', 'observation_capture_digest_mismatch'],
+    ['Performed receipt capture is missing or ambiguous', 'receipt_capture_ambiguous'],
+    ['Receipt capture disagrees with recorded interaction', 'receipt_capture_binding_mismatch'],
+    ['Performed receipt disagrees with before/action/after evidence', 'receipt_observation_binding_mismatch'],
+    ['Case is not an active, unsplit, unreviewed observed case', 'case_state_ineligible'],
+    ['Case has proposal, review, or split history', 'case_review_history'],
+    ['Endpoint closure did not retain its exact audit and case evidence', 'post_write_integrity'],
+  ]);
+  if (codes.has(error?.message)) return codes.get(error.message);
+  if (String(error?.message).startsWith('SurrealDB endpoint closure query rejected:')) {
+    return 'database_statement_rejected';
+  }
+  return 'verification_unknown';
+}
+
 async function caseFor(config, sourceId) {
   if (!SOURCE.test(sourceId ?? '')) throw new Error('Invalid internal case source ID');
   const { app, scope, context } = scoped(config);
@@ -369,7 +415,7 @@ async function caseFor(config, sourceId) {
   }
   return rows[0];
 }
-export async function enrichCaseEndpoints(rawConfig, sourceId) {
+export async function enrichCaseEndpoints(rawConfig, sourceId, { inspectOnly = false } = {}) {
   const config = configFor(rawConfig);
   const { app, scope, context } = scoped(config);
   const item = await caseFor(config, sourceId);
@@ -385,6 +431,8 @@ export async function enrichCaseEndpoints(rawConfig, sourceId) {
   }
   const proof = await verifyScopedEndpointEvidence(config, oldRefs);
   if (!proof.addedEvidenceIds.length) return { status: 'unchanged', added: 0 };
+  if (inspectOnly) return { status: 'verified', added: proof.addedEvidenceIds.length,
+    evidenceCount: proof.newEvidenceIds.length };
   const oldHash = hash(q(sorted(oldRefs))), newHash = hash(q(sorted(proof.newEvidenceIds)));
   const auditId = 'quest_case_endpoint_enrichment:close_' +
     hash(caseId + '/' + oldHash).slice(0, 24);
@@ -476,7 +524,7 @@ export async function readEndpointClosureQueue(rawConfig) {
   return { total: rows.length, eligible };
 }
 export async function runEndpointClosureGoal(config, {
-  resolveScope = resolveDomainScope, enrich = enrichCaseEndpoints,
+  resolveScope = resolveDomainScope, enrich = enrichCaseEndpoints, inspectOnly = false,
 } = {}) {
   const domains = config.goal?.domains ?? config.domains;
   if (!Array.isArray(domains) || domains.length < 1 || domains.length > 8 ||
@@ -497,25 +545,26 @@ export async function runEndpointClosureGoal(config, {
       evidenceRoot: config.browser.evidenceRoot };
     const queue = await readEndpointClosureQueue(scopedConfig);
     const summary = { domain, scanned: queue.total, candidates: queue.eligible.length,
-      enriched: 0, endpointsAdded: 0, unchanged: 0, blocked: 0, blockers: {} };
+      enriched: 0, verified: 0, endpointsAdded: 0, unchanged: 0, blocked: 0, blockers: {} };
     for (const sourceId of queue.eligible) {
       try {
-        const result = await enrich(scopedConfig, sourceId);
+        const result = await enrich(scopedConfig, sourceId, { inspectOnly });
         if (result.status === 'enriched') {
           summary.enriched++;
+          summary.endpointsAdded += result.added;
+        } else if (result.status === 'verified') {
+          summary.verified++;
           summary.endpointsAdded += result.added;
         } else summary.unchanged++;
       } catch (error) {
         summary.blocked++;
-        const reason = /receipt|SHA-256|artifact|manifest/i.test(error.message) ?
-          'artifact_or_receipt_unverified' :
-          /review|split|proposal/i.test(error.message) ? 'review_or_split_history' :
-          'endpoint_or_scope_unverified';
+        const reason = endpointBlockerCode(error);
         summary.blockers[reason] = (summary.blockers[reason] ?? 0) + 1;
       }
     }
     results.push(summary);
   }
   return { status: results.some((row) => row.blocked) ? 'partial' : 'done',
+    mode: inspectOnly ? 'inspect' : 'apply',
     structuralEvidenceOnly: true, results };
 }
