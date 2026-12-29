@@ -215,8 +215,10 @@ export async function runCaseReviewGoal(config, {
       !delegatedThisGoal.has(domain + '/' + item.caseSourceId)),
       delegatedThisGoal: [...delegatedThisGoal].filter((key) => key.startsWith(domain + '/')).length };
   };
-  const template = { jobId: 'quest_template', domain: scoped.domains[0],
-    target: 'https://' + scoped.domains[0] + '/', caseSourceId: 'template', caseIds: [] };
+  const template = { jobId: reviewMode === 'split' ?
+    'quest_' + '0'.repeat(24) + '.case_' + '0'.repeat(20) : 'quest_template',
+    domain: scoped.domains[0], target: 'https://' + scoped.domains[0] + '/',
+    caseSourceId: 'template', caseIds: [] };
   const buildReviewer = async (job) => {
     const plan = plans.get(job.domain);
     if (!plan) throw new Error('Reviewer job domain is outside scope');
