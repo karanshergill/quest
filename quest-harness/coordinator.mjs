@@ -311,7 +311,8 @@ export function createGoalCoordinatorExtension({
         throw new Error(`Choose at most ${maxFocusStatesPerSlice} distinct frontier states per slice`);
       }
       const inventory = await inventoryReader(args.domain);
-      const known = new Set(inventory.cases.map((item) => item.sourceId));
+      const known = new Set(inventory.cases.filter((item) => item.status !== 'superseded')
+        .map((item) => item.sourceId));
       for (const id of args.caseIds) if (!known.has(id)) throw new Error(`Case ${id} is absent from this scope`);
       const states = new Map((inventory.frontier?.states ?? []).map((item) => [item.key, item]));
       for (const key of args.focusKeys) {
