@@ -114,6 +114,13 @@ try {
     observations[0].observation + ',' + transition.interaction + '];');
   const queue = await readEndpointClosureQueue(config);
   assert.deepEqual(queue.eligible, ['fixture.old']);
+  await query('UPDATE ONLY ' + transition.receiptArtifact + ' SET sha256 = NONE;');
+  await assert.rejects(enrichCaseEndpoints(config, 'fixture.old', { inspectOnly: true }), (error) => {
+    assert.equal(endpointBlockerCode(error), 'artifact_digest_missing_receipt');
+    return true;
+  });
+  await query('UPDATE ONLY ' + transition.receiptArtifact +
+    ' SET sha256 = "' + sha(bytes) + '";');
   const inspected = await enrichCaseEndpoints(config, 'fixture.old', { inspectOnly: true });
   assert.equal(inspected.status, 'verified');
   assert.equal(inspected.added, 1);
