@@ -24,6 +24,9 @@ test('proposal queue inspects only open cases without contracts and admits only 
         status: 'observed_unmapped', evidence_refs: evidence, map_records: [] },
       { id: 'coverage_case:fixture_blocked', source_id: 'fixture.blocked',
         status: 'observed_unmapped', evidence_refs: evidence, map_records: [] },
+      { id: 'coverage_case:fixture_shape', source_id: 'fixture.shape',
+        status: 'observed_unmapped', evidence_refs: [
+          'ui_observation:first', 'interaction_occurrence:click'], map_records: [] },
       { id: 'coverage_case:fixture_proposed', source_id: 'fixture.proposed',
         status: 'observed_unmapped', evidence_refs: evidence, map_records: [] },
       { id: 'coverage_case:fixture_done', source_id: 'fixture.done',
@@ -54,7 +57,7 @@ test('proposal queue inspects only open cases without contracts and admits only 
   });
   assert.deepEqual(inspected.sort(), ['fixture.blocked', 'fixture.good']);
   assert.deepEqual(queue.eligible.map((item) => item.caseSourceId), ['fixture.good']);
-  assert.equal(queue.blockedCounts.evidence_not_one_state_action_path, 1);
+  assert.equal(queue.blockedCounts.evidence_not_one_state_action_path, 2);
   assert.equal(queue.blockedCounts.already_proposed, 1);
   assert.equal(queue.scannedComplete, true);
 });
