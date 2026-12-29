@@ -371,15 +371,19 @@ export function traceBundleRecord(review, recordId) {
   const evidence = evidenceRefs.map((id) => {
     const observation = (data.observations ?? []).find((item) => item.id === id);
     const interaction = (data.interactions ?? []).find((item) => item.id === id);
+    const directArtifact = (data.artifacts ?? []).find((item) => item.id === id);
     const endpoints = interaction ? [interaction.before, interaction.after].map((endpointId) => {
       const endpoint = (data.observations ?? []).find((item) => item.id === endpointId);
       return { id: endpointId, routeKey: endpoint?.routeKey ?? null,
         captures: captureRefs(endpointId) };
     }) : [];
-    return { id, kind: observation ? 'observation' : interaction ? 'interaction' : 'missing',
+    return { id, kind: observation ? 'observation' : interaction ? 'interaction' :
+      directArtifact ? 'artifact' : 'missing',
       routeKey: observation?.routeKey ?? null,
       before: interaction?.before ?? null, after: interaction?.after ?? null,
-      captures: captureRefs(id), endpoints };
+      captures: directArtifact ? [{ position: 'direct evidence', artifactId: id,
+        relativePath: directArtifact.relativePath,
+        sha256: directArtifact.expectedSha256 }] : captureRefs(id), endpoints };
   });
   const split = caseItem ? (data.caseSplits ?? []).find((item) =>
     item.id === caseItem.supersededBy || item.children?.includes(caseItem.id)) : null;
