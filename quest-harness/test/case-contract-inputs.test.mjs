@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readCaseContractInputs, suggestVerifiedVisibleQuote } from '../case-contract.mjs';
+import { accessibilityTreePreview } from '../mapper-review.mjs';
 
 const claimId = 'claim:map_presence_' + 'a'.repeat(24);
 const observationId = 'ui_observation:map_' + 'a'.repeat(24);
@@ -119,4 +120,21 @@ test('missing direct claim has a separate structural blocker', async () => {
   assert.equal(inputs.proposalFeasible, false);
   assert.deepEqual(inputs.claimInspectionIssues, []);
   assert.ok(inputs.blockers.includes('missing_direct_presence_claim:' + observationId));
+});
+
+test('JSON snapshot preview uses verified tree field and ignores private text field', () => {
+  const raw = JSON.stringify({ tree:
+    '[e12] heading "Applications overview"\n- [e8] button "Search all jobs"\n' +
+    '- textbox "user@example.com"',
+  text: 'Private free-form body value of a logged-in user' });
+  const preview = accessibilityTreePreview(Buffer.from(raw));
+  assert.equal(preview.includes('Private free-form'), false);
+  assert.equal(preview.includes('user@example.com'), false);
+  assert.equal(preview.includes('[email]'), true);
+  assert.equal(suggestVerifiedVisibleQuote(preview, 'Generated state title'),
+    'Applications overview');
+  assert.equal(accessibilityTreePreview(
+    '- heading "Applications overview"\n'), '- heading "Applications overview"\n');
+  assert.equal(accessibilityTreePreview('{"tree":'), '');
+  assert.equal(accessibilityTreePreview('{"text":"private"}'), '');
 });
