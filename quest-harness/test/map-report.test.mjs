@@ -109,7 +109,17 @@ test('report shows superseded lineage without double counting its case source', 
     assignmentSha256: 'a'.repeat(64), priorReviewRefs: [],
   }];
   handoff.audit.caseLineage = { splitCount: 1, supersededParents: 1,
-    derivedChildren: 1, missingSplitRecords: [], invalidSplitRecords: [] };
+    derivedChildren: 1, missingSplitRecords: [], invalidSplitRecords: [],
+    missingContractRecords: [], missingPriorReviewRecords: [] };
+  handoff.caseContracts = [{ id: 'quest_case_contract:contract_fixture',
+    caseId: 'coverage_case:child', statePath: [{ observationId: 'ui_observation:first' }],
+    actionPath: [], evidenceRefs: ['ui_observation:first'],
+    claimRefs: ['claim:presence'] }];
+  handoff.caseContractReviews = [{ id: 'quest_case_contract_review:review_fixture',
+    contractId: 'quest_case_contract:contract_fixture', outcome: 'inconclusive',
+    evidenceRefs: ['ui_observation:first'], verificationIssue: 'overbroad_case' }];
+  handoff.audit.caseReconciliation = { narrowPresenceReviewed: 0,
+    multiEvidenceContractReviewed: 0, contractNeedsRevalidation: [] };
   const { fingerprintSha256: previous, ...body } = handoff;
   handoff.fingerprintSha256 = createHash('sha256')
     .update(JSON.stringify(body)).digest('hex');
@@ -120,4 +130,6 @@ test('report shows superseded lineage without double counting its case source', 
   assert.match(report, /home\.amendments-empty\.part_01_abcdef1234/);
   assert.match(report, /Reviewed case splits/);
   assert.match(report, /Invalid split assignments \| 0/);
+  assert.match(report, /Independent case contracts/);
+  assert.match(report, /quest_case_contract_review:review_fixture/);
 });
