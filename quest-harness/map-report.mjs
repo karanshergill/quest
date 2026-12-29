@@ -9,7 +9,7 @@ const ROUTE = /^\/(?:(?:[a-z]{2,30}|:path_[a-f0-9]{10})(?:\/:path_[a-f0-9]{10})?
 const ROLE = new Set(['button', 'link', 'tab', 'menuitem', 'checkbox', 'radio',
   'switch', 'combobox', 'textbox', 'searchbox']);
 const RISK = new Set(['disabled', 'consequential', 'input', 'unknown_effect']);
-const STATUS = new Set(['reconciled', 'observed_unmapped', 'unvisited', 'blocked', 'excluded']);
+const STATUS = new Set(['reconciled', 'observed_unmapped', 'unvisited', 'blocked', 'excluded', 'superseded']);
 const SHA = /^[a-f0-9]{64}$/;
 const MAX_INPUT = 20_000_000;
 
@@ -74,7 +74,7 @@ export function renderMapReport(raw) {
     value.observations++;
     if (item.linkedToCase) value.linked++;
   }
-  for (const item of cases) for (const ref of rows(item.evidenceRefs, 1000)) {
+  for (const item of cases.filter((entry) => entry.status !== 'superseded')) for (const ref of rows(item.evidenceRefs, 1000)) {
     for (const key of evidenceRoute(ref)) routeCounts.get(key)?.cases.add(source(item.sourceId));
   }
   const pairs = new Map();
@@ -102,7 +102,9 @@ export function renderMapReport(raw) {
       ['Context', record(data.context)], ['Mapping scope', record(data.scope)],
       ['Account identity', 'unknown unless separately verified'],
       ['Other roles and populated states', 'not observed in this context'],
-      ['Recorded cases', String(cases.length)], ['Open map gaps', String(count(gap.number))],
+      ['Active cases', String(count(inventory.total))],
+      ['Superseded parent cases', String(count(inventory.counts?.superseded))],
+      ['Case records including lineage', String(cases.length)], ['Open map gaps', String(count(gap.number))],
       ['Integrity violations', String(count(inventory.checkMap?.number))],
       ['Rules checked', String(count(inventory.checkMap?.rulesChecked))],
       ['Evidence references complete', mark(audit.evidenceReferencesComplete)],
@@ -110,8 +112,10 @@ export function renderMapReport(raw) {
     ]),
     '## Case coverage', '',
     ...table(['Status', 'Count'], [...STATUS].map((status) => [status, String(count(inventory.counts?.[status]))])),
-    ...table(['Case source', 'Area', 'Status', 'Recorded routes', 'Evidence refs', 'Map records'],
+    ...table(['Case source', 'Area', 'Status', 'Derived from', 'Superseded by', 'Recorded routes', 'Evidence refs', 'Map records'],
       cases.map((item) => [source(item.sourceId), source(item.area), choice(item.status, STATUS),
+        item.derivedFrom ? record(item.derivedFrom) : '—',
+        item.supersededBy ? record(item.supersededBy) : '—',
         list([...new Set(rows(item.evidenceRefs, 1000).flatMap(evidenceRoute))].sort(), 4),
         String(rows(item.evidenceRefs, 1000).length), String(rows(item.mapRecords, 1000).length)])),
     'Case names and page text are omitted here to avoid exposing account content. Source IDs and evidence IDs can be resolved in the private JSON and captures.', '',
