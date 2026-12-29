@@ -17,7 +17,7 @@ if (!db.namespace || !db.database || !db.username || !password) {
 }
 const endpoint = new URL('sql', (db.url ?? 'http://127.0.0.1:8000').replace(/\/?$/, '/'));
 const installed = {};
-for (const filename of ['review-decisions.surql', 'case-contracts.surql']) {
+for (const filename of ['review-decisions.surql', 'case-contracts.surql', 'case-splits.surql']) {
   const schema = await readFile(path.join(directory, filename), 'utf8');
   const response = await fetch(endpoint, { method: 'POST', headers: {
     Authorization: 'Basic ' + Buffer.from(db.username + ':' + password).toString('base64'),
