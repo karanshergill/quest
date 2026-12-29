@@ -148,7 +148,7 @@ async function readSplitState(config, sourceId) {
       throw new Error('Interaction is outside the exact actor or UI source');
     }
   }
-  const capturedIds = [...new Set([...directArtifactIds, ...links.map((row) => id(row.out)))];
+  const capturedIds = [...new Set([...directArtifactIds, ...links.map((row) => id(row.out))])];
   if (!capturedIds.length || capturedIds.some((value) => !ARTIFACT.test(value))) {
     throw new Error('Evidence lacks valid captured artifacts');
   }
