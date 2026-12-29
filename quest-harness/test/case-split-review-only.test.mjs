@@ -77,3 +77,23 @@ test('split reviewer cannot inspect or mutate a parent outside its delegation', 
       /outside the split reviewer delegation|not scoped to this exact parent/);
   }
 });
+
+test('domain-only split startup builds the real default reviewer without a target case', async () => {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const model = { provider: 'faux', modelId: faux.getModel().id };
+  const result = await runCaseSplitGoal({
+    domains: ['fixture.example'], model,
+    browser: { evidenceRoot: '/tmp/quest-fixture-evidence' },
+    surreal: { url: 'http://127.0.0.1:8000', namespace: 'quest',
+      database: 'fixture', username: 'root', password: 'fixture' },
+  }, { models, storage: new MemoryStorage(),
+    resolveScope: async () => ({ applicationId: 'fixture',
+      contextId: 'fixture', scopeId: 'fixture' }),
+    readQueue: async () => ({ domain: 'fixture.example', casesTotal: 0,
+      eligible: [], blockedCounts: {}, scannedComplete: true }),
+  });
+  assert.equal(result.status, 'done');
+  assert.equal(result.reviewsDelegated, 0);
+});
