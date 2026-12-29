@@ -163,7 +163,7 @@ export function renderMapReport(raw) {
       [...pairs.values()].sort((a, b) => a.before.localeCompare(b.before) || a.after.localeCompare(b.after))
         .map((item) => [item.before, item.after, String(item.count), list(item.evidence, 3)])),
     '## Visible control leads', '',
-    `Verified observations in bounded control scan: ${knownCount(control.observationsVerified)} of ${knownCount(control.observationsScanned)}. Same-route ambiguous interactions: ${knownCount(control.ambiguousInteractionCount)}. Unparsed captures: ${knownCount(control.unparsedCaptureCount)}. Verification failures: ${knownCount(control.failures?.count)}. Frontier truncated: ${mark(control.truncated || control.moreRoutes || control.moreControls)}.`, '',
+    `Verified observations in bounded control scan: ${knownCount(control.observationsVerified)} of ${knownCount(control.observationsScanned)}. Same-route ambiguous interactions: ${knownCount(control.ambiguousInteractionCount)}. Attributed action receipts: ${knownCount(control.attributedAttemptCount)}. Unattributed action receipts: ${knownCount(control.unattributedAttemptCount)}. Unparsed captures: ${knownCount(control.unparsedCaptureCount)}. Verification failures: ${knownCount(control.failures?.count)}. Frontier truncated: ${mark(control.truncated || control.moreRoutes || control.moreControls)}.`, '',
     ...table(['Control-window field', 'Value'], [
       ['Source window truncated', control.sourceTruncated == null ? 'unknown' : mark(control.sourceTruncated)],
       ['Observation scan limit', knownCount(controlWindow.observationLimit)],
@@ -176,6 +176,8 @@ export function renderMapReport(raw) {
         knownCount(control.unrepresentedObservedStates?.count)],
       ['Receipts with endpoints outside the verified window',
         knownCount(control.outOfWindowInteractionCount)],
+       ['Actions attributed to a visible control', knownCount(control.attributedAttemptCount)],
+       ['Actions without a provable control match', knownCount(control.unattributedAttemptCount)],
       ['Newer evidence deferred', control.newerEvidenceDeferred == null ?
         'not applicable to live inventory' : mark(control.newerEvidenceDeferred)],
     ]),
@@ -185,20 +187,27 @@ export function renderMapReport(raw) {
     ...table(['Out-of-window receipt', 'Missing endpoint evidence IDs'],
       omittedReceipts.map((item) => [record(item.evidenceId),
         list(rows(item.endpointEvidenceIds, 4).map(record), 4)])),
-    'Control labels are omitted; keys, roles, risk hints and evidence IDs point to private captures. A risk hint does not authorize or prove an action.', '',
-    ...table(['Route', 'Visible controls', 'Shown leads', 'Risk hints in shown leads', 'Sample truncated'],
+    'Control labels are omitted; keys, roles, risk hints and evidence IDs point to private captures. Shown leads are a bounded sample per route. A receipt proves only an attempted action; neither a risk hint nor a receipt proves effect, safety or completed workflow.', '',
+    ...table(['Route', 'Visible controls', 'Shown leads', 'Attributed actions', 'Unattributed actions', 'Risk hints in shown leads', 'Sample truncated'],
       controlRoutes.map((item) => {
         const visible = rows(item.controls, 12);
         const risks = [...RISK].map((risk) => `${risk}:${visible.filter((lead) => lead.riskHint === risk).length}`);
         return [route(item.key), String(count(item.controlCount)), String(visible.length),
+          String(count(item.attributedAttemptCount)), String(count(item.unattributedAttemptCount)),
           risks.join(', '), mark(item.controlsTruncated)];
       })),
-    ...table(['Route', 'Control key', 'Role', 'Risk hint', 'Evidence IDs'],
+    ...table(['Route', 'Control key', 'Role', 'Risk hint', 'Seen in', 'Action receipts', 'Receipt IDs'],
       controlRoutes.flatMap((item) => rows(item.controls, 12).map((lead) => [
         route(item.key), /^[a-f0-9]{20}$/.test(lead.key ?? '') ? lead.key : '[invalid key]',
         choice(lead.role, ROLE), choice(lead.riskHint, RISK),
         list(rows(lead.evidenceIds, 3).map(record), 3),
+        String(count(lead.attemptedReceiptCount)),
+        list(rows(lead.attemptedReceiptEvidenceIds, 5).map(record), 5),
       ]))),
+    ...table(['Unattributed action receipt', 'Observed route'],
+      rows(control.unattributedInteractions, 20).map((item) => [
+        record(item.evidenceId), route(item.routeKey),
+      ])),
     '## Evidence and review', '',
     ...table(['Evidence class', 'Recorded', 'Linked to cases', 'Unlinked'], [
       ['UI observations', String(observations.length), String(count(audit.linkedObservations)), String(count(audit.unlinkedObservations))],
