@@ -311,7 +311,7 @@ export async function inspectCaseContract(raw, caseSourceId, {
   let artifacts = [];
   if (!blockers.length) {
     [artifacts] = await sql(config,
-      'SELECT id, sha256, availability FROM artifact WHERE id IN ' + recordList(artifactIds) + ';');
+      'SELECT id, reference, sha256, availability FROM artifact WHERE id IN ' + recordList(artifactIds) + ';');
     if (artifacts.length !== artifactIds.length || artifacts.some((row) =>
       !SHA.test(row.sha256 ?? '') || row.availability !== 'available')) {
       blockers.push('artifact_digest_or_availability_changed');
@@ -344,8 +344,8 @@ export async function inspectCaseContract(raw, caseSourceId, {
     title: checked.proposal.title, boundary: checked.proposal.boundary,
     limit: checked.proposal.limit, states, actions, evidenceIds: checked.evidenceRefs,
     claimIds: checked.claimRefs, mapRecords, captures,
-    artifacts: artifacts.map((row) => ({ id: id(row.id), sha256: row.sha256,
-      availability: row.availability })),
+    artifacts: artifacts.map((row) => ({ id: id(row.id), reference: row.reference,
+      sha256: row.sha256, availability: row.availability })),
     claimReviews: [...reviews].map(([claimId, review]) => ({ claimId,
       evidenceIds: review.evidenceIds, coveredIds: review.coveredIds })) };
 }
@@ -475,8 +475,9 @@ export async function acceptCaseContract(raw, args, options = {}) {
   for (const artifact of review.artifacts) {
     const name = digest(artifact.id).slice(0, 8);
     statements.push(
-      'LET $artifact_' + name + ' = SELECT id, sha256, availability FROM ' + artifact.id,
+      'LET $artifact_' + name + ' = SELECT id, reference, sha256, availability FROM ' + artifact.id,
       'IF $artifact_' + name + '.len() != 1 OR $artifact_' + name +
+        '[0].reference != ' + q(artifact.reference) + ' OR $artifact_' + name +
         '[0].sha256 != ' + q(artifact.sha256) + ' OR $artifact_' + name +
         '[0].availability != "available" { THROW "Artifact digest changed" }');
   }
@@ -540,6 +541,10 @@ export async function recordCaseContractDecision(raw, args, options = {}) {
     review.proposalSha256 = row.proposal_sha256;
     review.evidenceIds = (row.evidence_refs ?? []).map(id);
     review.claimIds = (row.claim_refs ?? []).map(id);
+    if (review.evidenceIds.some((value) => !OBS.test(value) && !ACTION_EVIDENCE.test(value)) ||
+        review.claimIds.some((value) => !CLAIM.test(value))) {
+      throw new Error('Damaged contract references cannot be recorded as a decision');
+    }
     review.mapRecords = [];
   }
   const issue = review.eligible ? null : review.blockers.join(',').slice(0, 240);
@@ -605,8 +610,11 @@ export function createCaseContractReviewExtension(config) {
       parameters: obj({ caseSourceId: str() }),
       execute: async ({ caseSourceId }) => {
         onlyDelegated(caseSourceId);
+        const reviewed = await inspectCaseContract(validated, caseSourceId);
+        if (reviewed.artifacts) reviewed.artifacts = reviewed.artifacts.map(
+          ({ reference, ...publicArtifact }) => publicArtifact);
         return { output: [{ type: 'text',
-          text: JSON.stringify(await inspectCaseContract(validated, caseSourceId)) }] };
+          text: JSON.stringify(reviewed) }] };
       } }),
     defineTool({ name: 'accept_case_contract', replay: 'safe',
       description: 'After semantic review, atomically accept only exact verified states/actions with a visible quote per state and every performed receipt. Never assert broader app completeness.',
