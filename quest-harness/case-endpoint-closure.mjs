@@ -328,7 +328,7 @@ export function endpointEvidenceGuards(proof) {
         availability: q(row.availability), reference: q(row.reference), sha256: q(row.sha256),
       } : kind === 'c' ? {
         application: id(row.application), source: q(row.source), author: q(row.author),
-        basis: q(row.basis), standing: q(row.standing),
+        basis: q(row.basis), standing: q(row.standing), missing: 'NONE',
       } : { application: id(row.application), context: id(row.context),
         source: q(row.source), source_id: q(row.source_id) };
       guard(kind + index, id(row.id), fields, 'Endpoint evidence changed before case write');
@@ -341,6 +341,16 @@ export function endpointEvidenceGuards(proof) {
     if (row.content?.interactionId) fields['content.interactionId'] = q(row.content.interactionId);
     guard('e' + index, id(row.id), fields, 'Endpoint evidence edge changed before case write');
   });
+  const evidence = [...proof.observations, ...proof.interactions].map((row) => id(row.id));
+  const claims = proof.claims.map((row) => id(row.id));
+  statements.push('LET $captureSet = SELECT id FROM captured_in WHERE in IN ' + list(evidence));
+  statements.push('IF array::sort($captureSet.map(|$r| $r.id)) != ' +
+    list(sorted(proof.captures.map((row) => id(row.id)))) +
+    ' { THROW "Capture edge set changed before case write" }');
+  statements.push('LET $supportSet = SELECT id FROM supported_by WHERE in IN ' + list(claims));
+  statements.push('IF array::sort($supportSet.map(|$r| $r.id)) != ' +
+    list(sorted(proof.supports.map((row) => id(row.id)))) +
+    ' { THROW "Direct claim support changed before case write" }');
   return statements;
 }
 
@@ -390,7 +400,7 @@ export async function enrichCaseEndpoints(rawConfig, sourceId) {
       ' OR $case[0].status != "observed_unmapped" OR $case[0].observed_context != ' + context +
       ' OR $case[0].map_records.len() != 0 OR $case[0].contract_ref != NONE' +
       ' OR $case[0].superseded_by != NONE OR $case[0].derived_from != NONE' +
-      ' OR array::sort($case[0].evidence_refs) != ' + list(sorted(oldRefs)) +
+      ' OR $case[0].evidence_refs != ' + list(oldRefs) +
       ' { THROW "Case changed before endpoint closure" }',
     'LET $proposals = SELECT id FROM quest_case_contract WHERE coverage_case = ' + caseId,
     'LET $reviews = SELECT id FROM quest_case_contract_review WHERE coverage_case = ' + caseId,
@@ -442,11 +452,27 @@ export async function readEndpointClosureQueue(rawConfig) {
       ' AND scope = ' + scope + ' AND status = "observed_unmapped"' +
       ' ORDER BY source_id LIMIT ' + (MAX_CASES + 1) + ';');
   if (rows.length > MAX_CASES) throw new Error('Scoped endpoint queue exceeds bounded pass');
-  const eligible = rows.filter((row) => id(row.observed_context) === context &&
+  const possible = rows.filter((row) => id(row.observed_context) === context &&
     !row.derived_from && !row.superseded_by && !row.contract_ref &&
     !(row.map_records ?? []).length &&
     (row.evidence_refs ?? []).some((value) => ACTION.test(id(value))) &&
-    SOURCE.test(row.source_id ?? '')).map((row) => row.source_id);
+    SOURCE.test(row.source_id ?? ''));
+  const actionIds = sorted(new Set(possible.flatMap((row) => (row.evidence_refs ?? [])
+    .map(id).filter((value) => ACTION.test(value)))));
+  if (actionIds.length > MAX_CASES * MAX_EVIDENCE) {
+    throw new Error('Scoped interaction queue exceeds bounded pass');
+  }
+  const [actions] = actionIds.length ? await sql(config,
+    'SELECT id, before, after FROM interaction_occurrence WHERE id IN ' +
+      list(actionIds) + ' LIMIT ' + (actionIds.length + 1) + ';') : [[]];
+  if (actions.length > actionIds.length) throw new Error('Scoped interaction queue is ambiguous');
+  const byAction = new Map(actions.map((row) => [id(row.id), row]));
+  const eligible = possible.filter((row) => {
+    const refs = (row.evidence_refs ?? []).map(id);
+    return refs.some((value) => ACTION.test(value) &&
+      (!byAction.has(value) || !refs.includes(id(byAction.get(value).before)) ||
+        !refs.includes(id(byAction.get(value).after))));
+  }).map((row) => row.source_id);
   return { total: rows.length, eligible };
 }
 export async function runEndpointClosureGoal(config, {
