@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runMappingGoal, validateGoal } from './coordinator.mjs';
 import { runReviewGoal } from './review-only.mjs';
-import { runContractReviewGoal } from './case-review-only.mjs';
+import { runContractReviewGoal, runCaseSplitGoal } from './case-review-only.mjs';
 import { resolveDomainScope } from './mapper-bootstrap.mjs';
 import { readScopeInventory } from './scope-inventory.mjs';
 
@@ -109,6 +109,7 @@ export async function readCampaignInventories(config) {
 export async function runMappingCampaign(config, {
   map = runMappingGoal,
   review = runReviewGoal,
+  splitReview = runCaseSplitGoal,
   caseReview = runContractReviewGoal,
   readInventories = readCampaignInventories,
 } = {}) {
@@ -128,7 +129,7 @@ export async function runMappingCampaign(config, {
   for (let number = 1; number <= maxRounds; number++) {
     const round = { number, mappingStatus: 'not_run',
       mappingRunId: null, claimReviewStatus: 'not_run',
-      caseReviewStatus: 'not_run', structuralProgress: false,
+      splitReviewStatus: 'not_run', caseReviewStatus: 'not_run', structuralProgress: false,
       evidenceEffortProgress: false };
     const refreshAfterInterruption = async () => {
       try {
@@ -180,6 +181,27 @@ export async function runMappingCampaign(config, {
       round.claimReviewsDelegated = reviewed.reviewsDelegated ?? 0;
       if (reviewed.status !== 'done') {
         status = 'claim_review_interrupted';
+        await refreshAfterInterruption();
+        rounds.push(round);
+        break;
+      }
+    }
+    if (config.campaignSplitReview !== false && inventories.some((item) =>
+      (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
+      let reviewed;
+      try { reviewed = await splitReview(settings); }
+      catch (error) {
+        round.splitReviewStatus = 'error';
+        round.errorType = String(error?.name ?? 'Error').slice(0, 80);
+        status = 'split_review_error';
+        await refreshAfterInterruption();
+        rounds.push(round);
+        break;
+      }
+      round.splitReviewStatus = reviewed.status;
+      round.splitReviewsDelegated = reviewed.reviewsDelegated ?? 0;
+      if (reviewed.status !== 'done') {
+        status = 'split_review_interrupted';
         await refreshAfterInterruption();
         rounds.push(round);
         break;
