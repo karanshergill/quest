@@ -18,7 +18,7 @@ function inventory(status = 'observed_unmapped', candidate = 1) {
 const config = { goal: { domains: ['fixture.example'] },
   browser: { allowedOrigins: ['https://fixture.example'],
     evidenceRoot: '/tmp/fixture-evidence' },
-  surreal: { namespace: 'fixture' } };
+  surreal: { namespace: 'fixture' }, campaignSplitReview: false };
 
 test('structural signature ignores duplicate raw evidence and candidate volume', () => {
   const first = inventory();
@@ -67,6 +67,22 @@ test('campaign delegates bounded Pi mapping and browser-free reviews from domain
   assert.equal(result.rounds[2].structuralProgress, false);
   assert.equal(result.inventory[0].statuses.reconciled, 1);
   assert.match(result.coverageClaim, /provisional/);
+});
+
+test('campaign asks independent split reviewer before contract reviewer', async () => {
+  const calls = [];
+  const current = inventory();
+  const result = await runMappingCampaign({ ...config,
+    maxMappingRounds: 1, campaignSplitReview: true }, {
+    map: async () => { calls.push('map'); return { status: 'done', inventories: [current] }; },
+    review: async () => { calls.push('claim'); return { status: 'done' }; },
+    splitReview: async () => { calls.push('split'); return { status: 'done', reviewsDelegated: 1 }; },
+    caseReview: async () => { calls.push('case'); return { status: 'done' }; },
+    readInventories: async () => [current],
+  });
+  assert.deepEqual(calls, ['map', 'claim', 'split', 'case']);
+  assert.equal(result.rounds[0].splitReviewsDelegated, 1);
+  assert.equal(result.status, 'budget_exhausted');
 });
 
 test('campaign reports an interrupted Pi goal without calling reviewers', async () => {
