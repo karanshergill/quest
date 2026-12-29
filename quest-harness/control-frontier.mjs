@@ -18,7 +18,7 @@ function safeLabel(value) {
     .replace(/\s+/g, ' ').trim().slice(0, 120);
 }
 
-function routeKey(value, origin) {
+export function controlRouteKey(value, origin) {
   const url = new URL(value);
   if (url.origin !== origin || url.username || url.password) throw new Error('foreign_url');
   const segments = url.pathname.split('/').filter(Boolean);
@@ -151,7 +151,7 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
           manifest.screenshotPath !== image.file || manifest.snapshotPath !== tree.file ||
           manifest.screenshotSha256 !== row.screenshotSha256 ||
           manifest.snapshotSha256 !== row.snapshotSha256) throw new Error('manifest_mismatch');
-      const key = routeKey(row.url, origin);
+      const key = controlRouteKey(row.url, origin);
       const parsed = controlsFromSnapshot(tree.bytes.toString('utf8'), 300, { includeRefs: true });
       const occurrence = new Map();
       const refToKey = new Map();
