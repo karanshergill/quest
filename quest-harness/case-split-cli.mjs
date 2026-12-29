@@ -1,0 +1,18 @@
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { runCaseSplitGoal } from './case-review-only.mjs';
+
+if (process.argv[2] !== '--domains' || !process.argv[3] || process.argv.length !== 4) {
+  throw new Error('Usage: node case-split-cli.mjs --domains host.example[,other.example]');
+}
+const operatorPath = process.env.QUEST_OPERATOR_CONFIG ??
+  path.join(homedir(), '.local', 'share', 'quest-harness', 'operator.json');
+const config = JSON.parse(await readFile(operatorPath, 'utf8'));
+config.surreal.password = config.surreal.password ??
+  (config.surreal.passwordFile ? (await readFile(config.surreal.passwordFile, 'utf8')).trim() :
+    process.env.QUEST_SURREAL_PASSWORD);
+config.goal = { domains: process.argv[3].split(',').map((value) => value.trim()).filter(Boolean) };
+const result = await runCaseSplitGoal(config);
+process.stdout.write(JSON.stringify(result) + '\n');
+if (result.status !== 'done') process.exitCode = 1;
