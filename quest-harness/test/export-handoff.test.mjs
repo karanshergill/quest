@@ -59,6 +59,23 @@ test('handoff export binds cases, observations, claims, and verified artifacts w
       inventory, rows };
     const result = await assembleHandoff(data);
     assert.equal(result.inventory.total, 1);
+    const splitRows = structuredClone(rows);
+    splitRows.cases[0].status = 'superseded';
+    splitRows.cases[0].superseded_by = 'quest_case_split:split_fixture';
+    splitRows.cases.push({ ...splitRows.cases[0], id: 'coverage_case:disc_child',
+      source_id: 'entry.part_01_abcdef1234', status: 'observed_unmapped',
+      derived_from: 'coverage_case:disc_entry', superseded_by: null });
+    const splitExport = await assembleHandoff({ ...data, rows: splitRows,
+      inventory: { ...inventory, total: 1,
+        counts: { observed_unmapped: 1, superseded: 1 } } });
+    assert.equal(splitExport.inventory.total, 1);
+    assert.equal(splitExport.inventory.recordsTotal, 2);
+    assert.equal(splitExport.inventory.cases.find((item) =>
+      item.id === 'coverage_case:disc_entry').supersededBy,
+      'quest_case_split:split_fixture');
+    assert.equal(splitExport.inventory.cases.find((item) =>
+      item.id === 'coverage_case:disc_child').derivedFrom,
+      'coverage_case:disc_entry');
     assert.equal(result.inventory.cases[0].label, 'Location for [email]');
     assert.equal(result.observations[0].routeKey, '/profile?tab=location');
     assert.match(result.observations[1].routeKey, /^\/learn\/:path_[a-f0-9]{10}$/);
