@@ -121,7 +121,7 @@ test('route-changing CSS action is attributed only with a verified target ref; l
   const observations = [];
   try {
     for (const [part, url, tree] of [
-      ['before', `${origin}/explore`, '[e1] link "Explore"\\n[e2] button "Next"'],
+      ['before', `${origin}/explore`, '[e1] link "Explore"\n[e2] button "Next"'],
       ['after', `${origin}/destination`, '[e1] link "Home"'],
     ]) {
       const snapshotPath = path.join(dir, `${part}.snapshot.txt`);
