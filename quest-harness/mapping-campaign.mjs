@@ -24,6 +24,7 @@ export function structuralSignature(inventories) {
     cases: (inventory.cases ?? []).map((item) => [item.sourceId, item.status])
       .sort((a, b) => a[0].localeCompare(b[0])),
     stateCount: inventory.frontier?.stateCount ?? 0,
+    stateFingerprint: inventory.frontier?.stateFingerprint ?? null,
     states: (inventory.frontier?.states ?? []).map((item) => item.key).sort(),
     activeClaims: inventory.claimStanding?.active ?? 0,
     controlRoutes: inventory.frontier?.controls?.routeCount ?? 0,
