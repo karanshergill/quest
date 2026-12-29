@@ -18,8 +18,8 @@ function inventory(status = 'observed_unmapped', candidate = 1) {
 const config = { goal: { domains: ['fixture.example'] },
   browser: { allowedOrigins: ['https://fixture.example'],
     evidenceRoot: '/tmp/fixture-evidence' },
-  surreal: { namespace: 'fixture' }, campaignSplitReview: false,
-  campaignProposal: false };
+  surreal: { namespace: 'fixture' }, campaignEndpointClosure: false,
+  campaignSplitReview: false, campaignProposal: false };
 
 test('structural signature ignores duplicate raw evidence and candidate volume', () => {
   const first = inventory();
@@ -70,21 +70,48 @@ test('campaign delegates bounded Pi mapping and browser-free reviews from domain
   assert.match(result.coverageClaim, /provisional/);
 });
 
-test('campaign orders split, proposal, and independent contract review', async () => {
+test('campaign orders claim review, endpoint closure, split, proposal, and contract review', async () => {
   const calls = [];
   const current = inventory();
   const result = await runMappingCampaign({ ...config,
-    maxMappingRounds: 1, campaignSplitReview: true, campaignProposal: true }, {
+    maxMappingRounds: 1, campaignEndpointClosure: true,
+    campaignSplitReview: true, campaignProposal: true }, {
     map: async () => { calls.push('map'); return { status: 'done', inventories: [current] }; },
     review: async () => { calls.push('claim'); return { status: 'done' }; },
+    endpointClosure: async () => { calls.push('endpoints'); return { status: 'done', results: [
+      { enriched: 2, endpointsAdded: 3, blocked: 0 },
+    ] }; },
     splitReview: async () => { calls.push('split'); return { status: 'done', reviewsDelegated: 1 }; },
     propose: async () => { calls.push('proposal'); return { status: 'done', proposalsDelegated: 1 }; },
     caseReview: async () => { calls.push('case'); return { status: 'done' }; },
     readInventories: async () => [current],
   });
-  assert.deepEqual(calls, ['map', 'claim', 'split', 'proposal', 'case']);
+  assert.deepEqual(calls, ['map', 'claim', 'endpoints', 'split', 'proposal', 'case']);
+  assert.equal(result.rounds[0].endpointCasesEnriched, 2);
+  assert.equal(result.rounds[0].endpointRefsAdded, 3);
   assert.equal(result.rounds[0].splitReviewsDelegated, 1);
   assert.equal(result.rounds[0].proposalsDelegated, 1);
+  assert.equal(result.status, 'budget_exhausted');
+});
+
+test('endpoint closure reports blocked cases and still lets independent reviewers inspect eligible cases', async () => {
+  const calls = [];
+  const current = inventory();
+  const result = await runMappingCampaign({ ...config, maxMappingRounds: 1,
+    campaignEndpointClosure: true, campaignSplitReview: true, campaignProposal: true }, {
+    map: async () => ({ status: 'done', inventories: [current] }),
+    review: async () => ({ status: 'done' }),
+    endpointClosure: async () => ({ status: 'partial', results: [
+      { enriched: 1, endpointsAdded: 1, blocked: 2 },
+    ] }),
+    splitReview: async () => { calls.push('split'); return { status: 'done' }; },
+    propose: async () => { calls.push('proposal'); return { status: 'done' }; },
+    caseReview: async () => { calls.push('case'); return { status: 'done' }; },
+    readInventories: async () => [current],
+  });
+  assert.deepEqual(calls, ['split', 'proposal', 'case']);
+  assert.equal(result.rounds[0].endpointClosureStatus, 'partial');
+  assert.equal(result.rounds[0].endpointCasesBlocked, 2);
   assert.equal(result.status, 'budget_exhausted');
 });
 
