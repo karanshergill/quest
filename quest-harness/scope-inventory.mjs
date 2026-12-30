@@ -2,6 +2,8 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { deriveScopedFrontierFromRows, readPagedScopedEvidence } from './control-frontier-cli.mjs';
+import { summarizeGapReport } from './gap-diagnostics.mjs';
+export { readGapDiagnostics } from './gap-diagnostics.mjs';
 import { obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 
@@ -314,7 +316,8 @@ export async function readScopeInventory(rawConfig) {
     return { application, scope, context, bootstrapNeeded: true,
       bootstrapReason: !appExists ? 'application_missing' : !scopeExists ? 'scope_missing' : 'context_missing',
       total: 0, recordsTotal: 0, counts: { reconciled: 0, observed_unmapped: 0, unvisited: 0, blocked: 0, excluded: 0, superseded: 0 },
-      cases: [], coverage: { ready: false, total: 0 }, gaps: { number: null, sample: [], more: false },
+      cases: [], coverage: { ready: false, total: 0 }, gaps: { number: null, byKind: [], sample: [], more: false,
+         scannedComplete: false, diagnosticsAvailable: true },
       checkMap: { number: null, rulesChecked: null, problems: [], moreProblems: false,
         unsupportedIdCount: 0, focusTruncated: false },
       claimStanding: { basis: 'claims supporting inventoried case evidence', active: 0,
@@ -325,7 +328,7 @@ export async function readScopeInventory(rawConfig) {
   const [caseRows, coverage, gaps, check] = await sql(config, [
     `SELECT id, source_id, area, label, context, status, observed_context, derived_from, superseded_by, contract_ref, evidence_refs FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id LIMIT 1001`,
     `RETURN fn::coverage_report(${application}, ${scope})`,
-    `RETURN fn::list_mapping_gaps(${application}, NONE, { scope: ${scope}, parts: ["gaps"], records: 20 })`,
+    `RETURN fn::list_mapping_gaps(${application}, NONE, { scope: ${scope}, parts: ["gaps", "by_kind"], records: 20 })`,
     `RETURN fn::check_map(NONE, { scope: ${scope} })`,
   ].join(';\n') + ';');
   if (!Array.isArray(caseRows) || caseRows.length > 1000) {
@@ -385,11 +388,7 @@ export async function readScopeInventory(rawConfig) {
       invalidSupersessionCount: Array.isArray(coverageReport?.invalid_supersession) ?
         coverageReport.invalid_supersession.length : null,
     },
-    gaps: { number: typeof gapReport?.number === 'number' ? gapReport.number : null,
-      sample: Array.isArray(gapReport?.gaps) ? gapReport.gaps.slice(0, 20).map((gap) => ({
-        kind: label(gap.gap, 80), id: label(idText(gap.id), 120),
-        wouldCloseIt: label(gap.would_close_it),
-      })) : [], more: Boolean(gapReport?.more?.gaps) },
+    gaps: summarizeGapReport(gapReport),
     checkMap: { number: typeof checkReport?.number === 'number' ? checkReport.number : null,
       rulesChecked: typeof checkReport?.rules_checked === 'number' ? checkReport.rules_checked : null,
       ...integrity },
@@ -423,3 +422,4 @@ export function createGoalInventoryExtension(domains, readDomainInventory) {
     }) }] }),
   })] });
 }
+
