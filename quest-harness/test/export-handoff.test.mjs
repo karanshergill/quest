@@ -353,4 +353,7 @@ test('export passes a string SurrealDB URL to stage queue readers', async () => 
   });
   assert.equal(result.format, 'quest.black-box.handoff.v1');
   assert.equal(result.inventory.caseDiagnostics.proposal.scannedComplete, true);
+  assert.equal(result.inventory.caseDiagnostics.contractReview.scannedComplete, true);
+  assert.equal(result.inventory.gapDiagnostics.scannedComplete, true);
+  assert.deepEqual(result.inventory.gapDiagnostics.items, []);
 });
