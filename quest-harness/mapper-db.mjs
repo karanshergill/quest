@@ -464,6 +464,15 @@ export async function confirmMapIdle(rawConfig, args) {
   }
   const beforeCapture = await capture(args.beforeSourceId, proof.beforeManifestSha256);
   const afterCapture = await capture(args.afterSourceId, proof.afterManifestSha256);
+  if (proofDir === jobDir &&
+      (proof.browserBackend !== "interceptor" ||
+       beforeCapture.browserBackend !== "interceptor" ||
+       afterCapture.browserBackend !== "interceptor" ||
+       !SHA256.test(proof.fullUrlSha256 ?? "") ||
+       proof.fullUrlSha256 !== beforeCapture.fullUrlSha256 ||
+       proof.fullUrlSha256 !== afterCapture.fullUrlSha256)) {
+    throw new Error("Interceptor idle proof lacks exact managed-tab URL provenance");
+  }
   const startImagePath = await verifiedFile(proofDir,
     path.join(proofDir, args.idleId + ".idle-start.png"), proof.startScreenshotSha256);
   if (path.dirname(startImagePath) !== proofDir ||
