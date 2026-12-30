@@ -33,14 +33,40 @@ test('unsettled and unclassified gaps remain current-context leads', () => {
   assert.equal(result.domains[0].leadCounts.unclassifiedOccurrenceGaps, 147);
 });
 
-test('truncation and uninspected control pages prevent a resolved certificate', () => {
+test('verified source truncation prevents a resolved certificate', () => {
   const item = scoped();
   item.inventory.frontier.controls.routes[0].controls = [];
   item.inventory.frontier.controls.truncated = true;
+  item.inventory.frontier.controls.verificationTruncated = true;
   const result = assessCampaignStop([item]);
   assert.equal(result.scopedWorkExhausted, false);
   assert.equal(result.reason, 'incomplete_evidence_source');
   assert.equal(result.domains[0].incompleteSources.controlFrontierTruncated, true);
+});
+
+test('bounded control display is not a failed source scan', () => {
+  const item = scoped();
+  Object.assign(item.inventory.frontier.controls, {
+    moreControls: true, truncated: true, verificationTruncated: false,
+    unattemptedVerifiedControlCount: 0,
+  });
+  const result = assessCampaignStop([item]);
+  assert.equal(result.scopedWorkExhausted, true);
+  assert.equal(result.domains[0].controlDisplayPaged, true);
+  assert.equal(result.domains[0].incompleteSources.controlFrontierTruncated, false);
+});
+
+test('unshown verified controls remain mapper leads after the display cap', () => {
+  const item = scoped();
+  Object.assign(item.inventory.frontier.controls, {
+    moreControls: true, truncated: true, verificationTruncated: false,
+    unattemptedVerifiedControlCount: 3,
+  });
+  const result = assessCampaignStop([item]);
+  assert.equal(result.scopedWorkExhausted, false);
+  assert.equal(result.reason, 'current_context_mapper_leads');
+  assert.equal(result.domains[0].leadCounts.unattemptedShownControls, 0);
+  assert.equal(result.domains[0].leadCounts.unattemptedVerifiedControls, 3);
 });
 
 test('only a complete recorded scope can be exhausted', () => {
