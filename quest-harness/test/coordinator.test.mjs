@@ -265,18 +265,19 @@ test('domain-only goal bootstraps from browser evidence and then maps its discov
     'each child binding must be closed once');
 });
 
-test('goal coordinator delegates one candidate to an isolated reviewer child', async () => {
+test('goal coordinator delegates an unlinked feature candidate to an isolated reviewer child', async () => {
   const context = BACKGROUND_CONTEXT;
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
   const model = { provider: 'faux', modelId: faux.getModel().id };
-  const claimId = 'claim:map_presence_aaaaaaaaaaaaaaaaaaaaaaaa';
+  const claimId = 'claim:map_feature_aaaaaaaaaaaaaaaaaaaaaaaa';
   const evidenceId = 'ui_observation:map_aaaaaaaaaaaaaaaaaaaaaaaa';
   const goal = validateGoal({ domains: ['fixture.example'] },
     { allowedOrigins: ['https://fixture.example'] }, {}, 'fixture_review_goal');
   const seen = [];
-  const candidateReader = async () => ({ claimStanding: { candidateClaimIds: [claimId] } });
+  const candidateReader = async () => ({ claimStanding: { candidateClaimIds: [] },
+    reviewQueue: { candidateClaimIds: [claimId], count: 1, scannedComplete: true } });
   const fixtureReview = defineExtension({ name: 'fixture-review-tools', tools: [
     defineTool({ name: 'inspect_claim_evidence', description: 'Read verified fixture evidence',
       parameters: obj({ claimId: str() }), replay: 'safe',
