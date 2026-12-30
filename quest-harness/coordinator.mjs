@@ -1060,7 +1060,7 @@ export async function runMappingGoal(config, {
   if (caidoDynamic) registry.install(caidoDynamic);
   registry.install(inspection);
   registry.install(stateInspection);
-  const caseFollowups = createGoalCaseFollowupExtension(goal, caseFollowupReader);
+  const caseFollowups = createGoalCaseFollowupExtension(scoped, caseFollowupReader);
   registry.install(caseFollowups);
   const storageFile = config.storageFile
     ?? path.join(homedir(), '.local', 'share', 'quest-harness', 'goal-agent.sqlite');
