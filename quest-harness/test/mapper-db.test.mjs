@@ -232,7 +232,7 @@ test("idle confirmation rejects candidate classifications, then persists only ve
   const idleId = "idle-proof";
   const beforeSourceId = "view-before";
   const afterSourceId = "view-after";
-  const stateId = "map_state";
+  const stateId = "ui_state:map_state";
   const proofDir = path.join(config.evidenceRoot, "job-" + sha(sourceJobId).slice(0, 16));
   await mkdir(proofDir);
   const startTime = Date.now() - 8000;
