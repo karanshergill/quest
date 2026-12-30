@@ -49,6 +49,30 @@ async function defaultRun(executable, args) {
   return parseInterceptorJson(stdout);
 }
 
+export class IdleCdpTimeoutError extends Error {
+  constructor(operation) {
+    super(`CDP idle proof timed out during ${operation}`);
+    this.name = 'IdleCdpTimeoutError';
+  }
+}
+
+// Playwright's page.evaluate has no default deadline. A stalled attached tab
+// must leave the proof unverified rather than hold a Pi tool indefinitely.
+export async function withIdleCdpDeadline(operation, action, timeoutMs = 10_000) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 30_000) {
+    throw new Error('idle CDP operation timeout must be 1000–30000 ms');
+  }
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(action),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new IdleCdpTimeoutError(operation)), timeoutMs);
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
 function unwrap(reply, verb) {
   if (!reply || reply.success === false || reply.isError === true) {
     throw new Error(`Interceptor ${verb} failed: ${JSON.stringify(reply?.error ?? reply?.message ?? reply).slice(0, 500)}`);
@@ -252,6 +276,11 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
   if (!/^[A-Za-z0-9_-]{1,32}$/.test(group)) throw new Error('Interceptor group must be a short safe label');
   if (settings.contextId !== undefined && (typeof settings.contextId !== 'string' || !settings.contextId.trim())) {
     throw new Error('interceptor.contextId must be nonempty when provided');
+  }
+  const idleCdpTimeoutMs = settings.idleCdpTimeoutMs ?? 10_000;
+  if (!Number.isSafeInteger(idleCdpTimeoutMs) ||
+      idleCdpTimeoutMs < 1000 || idleCdpTimeoutMs > 30_000) {
+    throw new Error('interceptor.idleCdpTimeoutMs must be 1000–30000 ms');
   }
   const probe = settings.authProbe;
   if (probe && (!probe.url || !probe.pathPrefix || !probe.requiredText)) {
@@ -506,13 +535,15 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
           !['127.0.0.1', 'localhost', '[::1]'].includes(cdpUrl.hostname)) {
         throw new Error('idleCdpUrl must be a loopback HTTP or WebSocket endpoint');
       }
-      if (!idleCdpBrowser) idleCdpBrowser = await chromium.connectOverCDP(settings.idleCdpUrl);
+      if (!idleCdpBrowser) idleCdpBrowser = await chromium.connectOverCDP(settings.idleCdpUrl, { timeout: idleCdpTimeoutMs });
       const pages = idleCdpBrowser.contexts().flatMap((context) => context.pages())
         .filter((candidate) => candidate.url() === tab.url);
       if (pages.length !== 1) {
         throw new Error('CDP cannot uniquely identify the Interceptor managed tab; idle state is unverified');
       }
       const page = pages[0];
+      const evaluate = (operation, fn, argument) =>
+        withIdleCdpDeadline(operation, () => page.evaluate(fn, argument), idleCdpTimeoutMs);
       const pending = new Set();
       let lastNetworkActivity = 0;
       let navigations = 0;
@@ -544,7 +575,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
         if ((await current()).url !== tab.url || page.url() !== tab.url) {
           throw new Error('Managed tab navigated before idle verification');
         }
-        await page.evaluate((probeToken) => {
+        await evaluate('install probe', (probeToken) => {
           if (window.__questIdleProbe) throw new Error('Another idle proof is running');
           const probe = { token: probeToken, mutations: 0, events: 0,
             scrollX: window.scrollX, scrollY: window.scrollY,
@@ -570,7 +601,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
         const final = redactText(JSON.stringify(await command('read', ['--full']), null, 2));
         const finalImage = await screenshot(temporaryAfter);
         const endedAtMs = Date.now();
-        const probe = await page.evaluate((probeToken) => {
+        const probe = await evaluate('read probe', (probeToken) => {
           const value = window.__questIdleProbe;
           if (!value || value.token !== probeToken) throw new Error('Idle probe was lost');
           const result = { mutations: value.mutations, events: value.events,
@@ -624,9 +655,18 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
         return output({ ...proof, idleProofPath: proofPath,
           idleProofSha256: digest(proofBytes),
           after: { ...after, preview: preview(final), reused: false }, reused: false });
+      } catch (error) {
+        if (error instanceof IdleCdpTimeoutError) {
+          // Disconnect only this read-only CDP client, never the managed tab.
+          const staleConnection = idleCdpBrowser;
+          idleCdpBrowser = undefined;
+          await withIdleCdpDeadline('disconnect', () => staleConnection.close(), 5000)
+            .catch(() => {});
+        }
+        throw error;
       } finally {
         try {
-          await page.evaluate((probeToken) => {
+          await evaluate('remove probe', (probeToken) => {
             const value = window.__questIdleProbe;
             if (value?.token === probeToken) { value.stop(); delete window.__questIdleProbe; }
           }, token);
