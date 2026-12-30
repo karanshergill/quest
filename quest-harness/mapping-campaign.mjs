@@ -19,6 +19,26 @@ function bounded(value, fallback, name, max) {
   return number;
 }
 
+/** Stable failure categories without logging SQL, URLs, captures or credentials. */
+export function safeCampaignErrorCode(error) {
+  const message = String(error?.message ?? '');
+  const exact = {
+    'Scoped endpoint queue exceeds bounded pass': 'endpoint_queue_capacity',
+    'Scoped interaction queue exceeds bounded pass': 'interaction_queue_capacity',
+    'Scoped interaction queue is ambiguous': 'interaction_queue_ambiguous',
+    'Scoped endpoint queue cannot advance its exact source cursor': 'endpoint_queue_cursor',
+    'No existing exact domain scope for endpoint closure': 'endpoint_scope_missing',
+    'Incomplete SurrealDB settings': 'surreal_config_incomplete',
+  };
+  if (Object.hasOwn(exact, message)) return exact[message];
+  if (message.startsWith('SurrealDB endpoint closure query rejected:')) {
+    return 'endpoint_query_rejected';
+  }
+  if (/^SurrealDB HTTP [0-9]{3}$/.test(message)) return 'surreal_http';
+  if (message === 'fetch failed') return 'surreal_transport';
+  return 'phase_exception';
+}
+
 /** Structural coverage comparison. Raw recaptures and candidate volume are not novelty. */
 export function structuralSignature(inventories) {
   return JSON.stringify(inventories.map(({ domain, inventory }) => ({
@@ -46,24 +66,21 @@ function knownGapTotal(inventories) {
   return total;
 }
 
-/** A bounded signal for useful evidence and action effort within existing cases. */
+/** Distinct verified control coverage; raw recaptures do not extend a campaign. */
 export function evidenceEffortSignature(inventories) {
   return JSON.stringify(inventories.map(({ domain, inventory }) => {
     const frontier = inventory.frontier ?? {};
     const controls = frontier.controls ?? {};
+    const shownAttempts = (controls.routes ?? []).reduce((total, route) =>
+      total + (route.controls ?? []).filter((item) =>
+        !item.disabled && (item.attemptedReceiptCount ?? 0) > 0).length, 0);
     return {
       domain,
-      linkedCaseEvidence: (inventory.cases ?? []).map((item) =>
-        [item.sourceId, item.evidenceCount ?? 0]).sort((a, b) => a[0].localeCompare(b[0])),
-      linkedObservations: frontier.linkedObservations ?? 0,
-      linkedInteractions: frontier.linkedInteractions ?? 0,
-      observedInteractions: frontier.interactionsTotal ?? 0,
-      ambiguousActions: controls.ambiguousInteractionCount ?? 0,
+      attemptedVerifiedControls: controls.attemptedVerifiedControlCount ?? shownAttempts,
       controlCounts: (controls.routes ?? []).map((route) =>
         [route.key, route.controlCount ?? 0,
           (route.controls ?? []).map((item) => item.key).sort()])
         .sort((a, b) => a[0].localeCompare(b[0])),
-      unrepresentedObservedStates: controls.unrepresentedObservedStates?.count ?? 0,
     };
   }).sort((a, b) => a.domain.localeCompare(b.domain)));
 }
@@ -162,7 +179,9 @@ export async function runMappingCampaign(config, {
       emit({ round, phase, status: result?.status ?? 'done' });
       return result;
     } catch (error) {
-      emit({ round, phase, status: 'error', errorType: String(error?.name ?? 'Error').slice(0, 80) });
+      emit({ round, phase, status: 'error',
+        errorType: String(error?.name ?? 'Error').slice(0, 80),
+        errorCode: safeCampaignErrorCode(error) });
       throw error;
     }
   };
@@ -201,7 +220,8 @@ export async function runMappingCampaign(config, {
     };
     const beforeMapping = mappingEvidenceCounts(inventories);
     const hasControlLeads = (assessment) => (assessment.domains ?? []).some((item) =>
-      (item.leadCounts?.unattemptedShownControls ?? 0) > 0 ||
+      (item.leadCounts?.unattemptedVerifiedControls ??
+        item.leadCounts?.unattemptedShownControls ?? 0) > 0 ||
       item.incompleteSources?.controlFrontierTruncated);
     const controlFocusRequested = controlFocusNext && hasControlLeads(stopAssessment);
     round.controlFocusRequested = controlFocusRequested;
@@ -287,6 +307,7 @@ export async function runMappingCampaign(config, {
       catch (error) {
         round.endpointClosureStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
+        round.errorCode = safeCampaignErrorCode(error);
         status = 'endpoint_closure_error';
         await refreshAfterInterruption();
         rounds.push(round);
@@ -299,6 +320,8 @@ export async function runMappingCampaign(config, {
         .reduce((total, item) => total + (item.endpointsAdded ?? 0), 0);
       round.endpointCasesBlocked = (closed.results ?? [])
         .reduce((total, item) => total + (item.blocked ?? 0), 0);
+      round.endpointQueueIncomplete = (closed.results ?? [])
+        .some((item) => item.scannedComplete === false);
       if (!['done', 'partial'].includes(closed.status)) {
         status = 'endpoint_closure_interrupted';
         await refreshAfterInterruption();
@@ -454,4 +477,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exitCode = 1;
   });
 }
+
 
