@@ -299,7 +299,7 @@ export function renderMapReport(raw) {
         source(item.disposition ?? 'unknown'), safeNote(item.wouldCloseIt), safeNote(item.reason)])),
     completeGapIndex ? 'The diagnostic table includes every gap returned by the scoped reader.' :
       'Gap diagnostic index is incomplete or absent. The table may show only a sample.', '',
-    'For a gap that names an observation, interaction, case, or claim record, run `node handoff-bundle.mjs trace --bundle /private/review.bundle.gz --id RECORD:ID` with that exact record ID to find its captures, linked records, and matching gap reason. Other gap subjects can be inspected through the graph and case diagnostics.', '',
+    'For a gap with a record ID, run `node handoff-bundle.mjs trace --bundle /private/review.bundle.gz --id RECORD:ID` with that exact ID. The trace shows matching gap reasons and, when the record is exported, its capture links and related records. A gap-only trace explicitly means no matching evidence record or capture is available in this handoff. Other subjects can be inspected through the graph and case diagnostics.', '',
     ...table(['Proxy audit', 'Value'], [
       ['Status', source(network.status ?? 'unknown')],
       ['Verified metadata artifacts', String(count(network.verifiedArtifacts))],
