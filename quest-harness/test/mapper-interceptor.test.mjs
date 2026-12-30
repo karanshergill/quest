@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { createInterceptorBrowserExtension, inspectInterceptorReadiness,
-  parseInterceptorJson } from '../mapper-interceptor.mjs';
+  parseInterceptorJson, withIdleCdpDeadline, IdleCdpTimeoutError } from '../mapper-interceptor.mjs';
 
 const origin = 'https://work.mercor.com';
 const contextId = 'fixture-context';
@@ -360,4 +360,24 @@ test('unavailable CDP idle observer is a recorded limitation, not a UI mapping b
   assert.equal(result.idleCdp.status, 'unavailable');
   assert.ok(result.limitations.some((item) => item.code === 'idle_cdp_unavailable'));
   assert.ok(result.limitations.some((item) => item.code === 'no_scoped_tab'));
+});
+
+
+test('unresponsive CDP evaluation times out without accepting idle proof', async () => {
+  let release;
+  const never = new Promise((resolve) => { release = resolve; });
+  const began = Date.now();
+  await assert.rejects(
+    withIdleCdpDeadline('read probe', () => never, 1000),
+    (error) => error instanceof IdleCdpTimeoutError && /read probe/.test(error.message),
+  );
+  assert.ok(Date.now() - began < 3000);
+  release();
+});
+
+test('invalid CDP deadline is rejected before attaching to a browser', async () => {
+  const settings = config('/tmp');
+  settings.interceptor.idleCdpTimeoutMs = 0;
+  assert.throws(() => createInterceptorBrowserExtension(settings),
+    /idleCdpTimeoutMs must be 1000–30000 ms/);
 });
