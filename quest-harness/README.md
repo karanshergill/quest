@@ -85,7 +85,9 @@ without attaching to or driving a page. `idleCdp_not_configured` and
 `idle_cdp_unavailable` are recorded as limitations, not blockers for ordinary
 UI mapping. A reachable endpoint alone does not prove a particular page is
 idle; `verify_idle_page` still checks the exact managed tab and in-flight
-requests at proof time.
+requests at proof time. CDP evaluations have a 10-second default deadline
+(`browser.interceptor.idleCdpTimeoutMs`, 1000–30000 ms). On a timeout, the
+read-only CDP client disconnects and no idle proof is accepted.
 
 For a remote desktop restart, use the same persistent Chromium profile root
 and the installed unpacked Interceptor extension directory. The operator owns
@@ -268,7 +270,11 @@ while other verified cases proceed to independent review. The campaign stops
 with a provisional status such as `stalled` or `budget_exhausted`, not a claim
 of whole-app coverage. The operator config can set `maxMappingRounds`,
 `maxIdleMappingRounds`, `maxControlFocusMisses`, `maxReviewsPerGoal`,
-and `maxCasesPerReviewGoal`. If a mapping round records no new UI action
+and `maxCasesPerReviewGoal`. A Pi mapping goal has a 30-minute wall-clock
+deadline by default (`mappingPhaseTimeoutMs`, 1000–10800000 ms). At expiry
+the coordinator aborts the root and its owned mapper children before returning
+`mapping_timeout`; the campaign refreshes the stored inventory and stops.
+A timeout never certifies coverage or idle state. If a mapping round records no new UI action
 while verified controls remain, the next Pi root prioritizes one inspected
 control page. A mapper must produce a receipt-backed attempt or identify a
 finite blocker for the visible lead. Two focused rounds without new recorded
