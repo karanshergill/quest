@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyOccurrence } from '../occurrence-diagnostics.mjs';
+import { classifyOccurrence, readOccurrenceBlockers } from '../occurrence-diagnostics.mjs';
 
 const UI = 'ui_observation:map_a';
 const NETWORK = 'interaction_occurrence:net_a';
@@ -75,4 +75,32 @@ test('active claim still reported by gap view needs context reconciliation', () 
 test('an unclaimed imported link still reported by gap view is inconsistent', () => {
   const item = classifyOccurrence(UI, facts(UI, { edge: STATE }));
   assert.equal(item.reasonCode, 'uncovered_link_inconsistent');
+});
+
+test('scoped read reports the exact gap without accepting a claim', async () => {
+  const replies = [
+    [{ status: 'OK', result: { number: 1,
+      gaps: [{ gap: 'unclassified occurrence', id: UI }] } }],
+    [{ status: 'OK', result: [{ id: UI, application: 'application:fixture' }] },
+      { status: 'OK', result: [] }, { status: 'OK', result: [] },
+      { status: 'OK', result: [{ in: UI, out: 'artifact:capture' }] }],
+    [{ status: 'OK', result: [] }, { status: 'OK', result: [] }],
+    [{ status: 'OK', result: [] }, { status: 'OK', result: [] }],
+  ];
+  const statements = [];
+  const report = await readOccurrenceBlockers({
+    applicationId: 'fixture', scopeId: 'fixture', namespace: 'quest',
+    database: 'fixture', username: 'root', password: 'test',
+    fetchImpl: async (_url, request) => {
+      statements.push(request.body);
+      return { ok: true, json: async () => replies.shift() };
+    },
+  });
+  assert.equal(report.number, 1);
+  assert.equal(report.scannedComplete, true);
+  assert.equal(report.blockers[0].reasonCode, 'ui_classification_missing');
+  assert.deepEqual(report.byReason, [{ reasonCode: 'ui_classification_missing', count: 1 }]);
+  assert.equal(replies.length, 0);
+  assert.match(statements[0], /mapping_scope:fixture/);
+  assert.ok(statements.every((text) => !/\b(?:INSERT|UPDATE|DELETE)\b/.test(text)));
 });
