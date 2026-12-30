@@ -363,6 +363,49 @@ test('unavailable CDP idle observer is a recorded limitation, not a UI mapping b
 });
 
 
+test('hung attached tab cannot create an idle proof or after-capture', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'quest-idle-cdp-hang-'));
+  const settings = config(directory);
+  settings.interceptor.idleCdpUrl = 'http://127.0.0.1:9222';
+  settings.interceptor.idleCdpTimeoutMs = 1000;
+  const mock = mockInterceptor();
+  let disconnected = false;
+  const page = {
+    url: () => `${origin}/explore`,
+    on() {}, off() {},
+    waitForLoadState: async () => {},
+    evaluate: () => disconnected
+      ? Promise.reject(new Error('CDP disconnected'))
+      : new Promise(() => {}),
+  };
+  const observer = {
+    contexts: () => [{ pages: () => [page] }],
+    close: async () => { disconnected = true; },
+  };
+  const extension = createInterceptorBrowserExtension(settings, {
+    run: mock.run, connectCdp: async () => observer,
+  });
+  try {
+    await invoke(extension, 'observe_page', {
+      sourceId: 'idle-before', url: `${origin}/explore`,
+    });
+    await assert.rejects(tool(extension, 'verify_idle_page').execute({
+      sourceJobId: 'fixture-001', idleId: 'idle-proof',
+      beforeSourceId: 'idle-before', afterSourceId: 'idle-after',
+      url: `${origin}/explore`,
+    }), (error) => error instanceof IdleCdpTimeoutError);
+    assert.equal(disconnected, true);
+    const jobRoot = path.join(settings.evidenceRoot,
+      'job-' + createHash('sha256').update('fixture-001').digest('hex').slice(0, 16));
+    await assert.rejects(fs.access(path.join(jobRoot, 'idle-proof.idle.json')), /ENOENT/);
+    await assert.rejects(fs.access(path.join(jobRoot, 'idle-after.json')), /ENOENT/);
+    assert.equal(mock.calls.some((call) => call[0] === 'act'), false);
+  } finally {
+    await extension.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('unresponsive CDP evaluation times out without accepting idle proof', async () => {
   let release;
   const never = new Promise((resolve) => { release = resolve; });
