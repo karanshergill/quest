@@ -170,6 +170,24 @@ test('interrupted mapper refreshes inventory after partial database writes', asy
   assert.equal(result.inventory[0].statuses.reconciled, 1);
 });
 
+test('timed out mapping aborts the campaign and refreshes partial evidence', async () => {
+  let current = inventory();
+  let reviewed = false;
+  const result = await runMappingCampaign(config, {
+    map: async () => {
+      current = inventory('reconciled', 0);
+      return { status: 'timed_out', runId: 'aborted-goal' };
+    },
+    review: async () => { reviewed = true; },
+    readInventories: async () => [current],
+  });
+  assert.equal(result.status, 'mapping_timeout');
+  assert.equal(result.rounds[0].mappingStatus, 'timed_out');
+  assert.equal(result.rounds[0].inventoryRefresh, 'fresh');
+  assert.equal(result.inventory[0].statuses.reconciled, 1);
+  assert.equal(reviewed, false);
+});
+
 test('review exception yields a bounded partial campaign summary', async () => {
   let current = inventory();
   const result = await runMappingCampaign(config, {
