@@ -591,6 +591,7 @@ async function main() {
     else if (command === 'index') process.stdout.write(JSON.stringify(bundleRecordIndex(result), null, 2) + '\n');
     else if (command === 'controls') process.stdout.write(JSON.stringify(bundleControlCoverage(result), null, 2) + '\n');
     else if (command === 'graph') process.stdout.write(JSON.stringify(bundleGraph(result), null, 2) + '\n');
+    else if (command === 'gaps') process.stdout.write(JSON.stringify(bundleGapDiagnostics(result), null, 2) + '\n');
     else process.stdout.write(JSON.stringify({ domain: result.manifest.domain,
       scope: result.manifest.scope, artifactCount: result.manifest.artifactCount,
       sidecarCount: result.manifest.sidecarCount,
