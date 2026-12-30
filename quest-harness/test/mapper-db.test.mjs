@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { buildPresenceSql, readMapContext, recordMapPresence } from "../mapper-db.mjs";
+import { buildPresenceSql, readMapContext, recordMapPresence, confirmMapIdle } from "../mapper-db.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -223,4 +223,124 @@ test("labels raw definitions by existence claim standing without accepting candi
   assert.deepEqual(context.states.map((item) => item.definitionStanding),
     ["active", "candidate", "withdrawn", "unclaimed"]);
   assert.equal(context.more.definitionClaims, false);
+});
+
+test("idle confirmation rejects candidate classifications, then persists only verified at-rest fields", async () => {
+  const { dir, config } = await fixture();
+  config.jobId = "later-review-job";
+  const sourceJobId = "original-mapper-job";
+  const idleId = "idle-proof";
+  const beforeSourceId = "view-before";
+  const afterSourceId = "view-after";
+  const stateId = "map_state";
+  const proofDir = path.join(config.evidenceRoot, "job-" + sha(sourceJobId).slice(0, 16));
+  await mkdir(proofDir);
+  const startTime = Date.now() - 8000;
+  const endTime = startTime + 5300;
+  const url = "https://example.invalid/explore";
+  const image = "unchanged screenshot bytes";
+  const snapshot = "- heading Explore";
+  async function capture(sourceId, capturedAt) {
+    const screenshotPath = path.join(proofDir, sourceId + ".png");
+    const snapshotPath = path.join(proofDir, sourceId + ".snapshot.txt");
+    await writeFile(screenshotPath, image);
+    await writeFile(snapshotPath, snapshot);
+    const manifest = { sourceId, url, title: "Explore", capturedAt,
+      screenshotPath, screenshotSha256: sha(image),
+      snapshotPath, snapshotSha256: sha(snapshot),
+      browserBackend: "interceptor", fullUrlSha256: sha(url) };
+    const bytes = JSON.stringify(manifest, null, 2) + "\n";
+    await writeFile(path.join(proofDir, sourceId + ".json"), bytes);
+    return { manifest, hash: sha(bytes) };
+  }
+  const before = await capture(beforeSourceId, new Date(startTime - 1000).toISOString());
+  const after = await capture(afterSourceId, new Date(endTime).toISOString());
+  await writeFile(path.join(proofDir, idleId + ".idle-start.png"), image);
+  const proof = { idleId, beforeSourceId, afterSourceId, url,
+    startedAt: new Date(startTime).toISOString(), afterCapturedAt: after.manifest.capturedAt,
+    unchangedForMs: 5300, requestOpen: false, domMutations: 0, userEvents: 0,
+    beforeSnapshotSha256: sha(snapshot), afterSnapshotSha256: sha(snapshot),
+    startScreenshotSha256: sha(image), afterScreenshotSha256: sha(image),
+    beforeManifestSha256: before.hash, afterManifestSha256: after.hash };
+  const idleProofPath = path.join(proofDir, idleId + ".idle.json");
+  const proofBytes = JSON.stringify(proof, null, 2) + "\n";
+  await writeFile(idleProofPath, proofBytes);
+  const args = { sourceJobId, idleId, beforeSourceId, afterSourceId, stateId,
+    idleProofPath, idleProofSha256: sha(proofBytes) };
+  const short = (sourceId) => sha(config.applicationId + "/app_explorer/" + sourceJobId + "/" + sourceId).slice(0, 24);
+  const beforeShort = short(beforeSourceId);
+  const afterShort = short(afterSourceId);
+  const obsIds = ["ui_observation:map_" + beforeShort, "ui_observation:map_" + afterShort];
+  const claims = ["claim:map_presence_" + beforeShort, "claim:map_presence_" + afterShort];
+  const classes = ["instance_of:map_" + beforeShort, "instance_of:map_" + afterShort];
+  const artifactId = (file) => "artifact:map_" + sha(config.applicationId + "/" + file).slice(0, 24);
+  const captures = [before.manifest, after.manifest];
+  const captureLinks = captures.flatMap((manifest, index) => [
+    { in: obsIds[index], out: artifactId(manifest.screenshotPath), position: "screenshot" },
+    { in: obsIds[index], out: artifactId(manifest.snapshotPath), position: "accessibility snapshot" },
+  ]);
+  const artifacts = captures.flatMap((manifest) => [
+    { id: artifactId(manifest.screenshotPath), reference: manifest.screenshotPath,
+      sha256: manifest.screenshotSha256, availability: "available", source: "app_explorer" },
+    { id: artifactId(manifest.snapshotPath), reference: manifest.snapshotPath,
+      sha256: manifest.snapshotSha256, availability: "available", source: "app_explorer" },
+  ]);
+  const session = "exploration_session:map_" + sha("app/app_explorer/" + sourceJobId).slice(0, 24);
+  let active = false;
+  const writes = [];
+  config.fetchImpl = async (_url, options) => {
+    const body = options.body;
+    let results;
+    if (body.startsWith("SELECT id FROM application:")) {
+      results = [
+        [{ id: "application:app" }],
+        [{ id: "observation_context:fixture", application: "application:app" }],
+        [{ id: "mapping_scope:fixture", application: "application:app" }],
+        [{ id: "ui_state:map_state", application: "application:app" }],
+        [{ id: obsIds[0], context: "observation_context:fixture", session,
+          source: "app_explorer", source_id: sourceJobId + "/" + beforeSourceId,
+          observed_at: before.manifest.capturedAt, address_shown: url }],
+        [{ id: obsIds[1], context: "observation_context:fixture", session,
+          source: "app_explorer", source_id: sourceJobId + "/" + afterSourceId,
+          observed_at: after.manifest.capturedAt, address_shown: url }],
+        classes.map((id, index) => ({ id, in: obsIds[index], out: "ui_state:map_state" })),
+        claims.map((id, index) => ({ id, application: "application:app",
+          standing: active || index === 0 ? "active" : "candidate",
+          basis: "observed", source: "app_explorer" })),
+        claims.flatMap((id, index) => [
+          { in: id, out: classes[index], values: ["existence"] },
+          { in: id, out: "ui_state:map_state", values: ["existence"] },
+        ]),
+        claims.map((id, index) => ({ in: id, out: obsIds[index] })),
+        captureLinks, artifacts, [], [],
+      ];
+    } else if (body.startsWith("BEGIN;")) {
+      writes.push(body);
+      results = [[]];
+    } else {
+      results = [
+        [{ id: obsIds[1], unchanged_for: "5s300ms", request_open: false, at_rest: true }],
+        [{ id: "artifact:proof", reference: idleProofPath, sha256: args.idleProofSha256 }],
+        [{ id: "claim:proof", standing: "candidate" }],
+      ];
+    }
+    return { ok: true, json: async () => results.map((result) => ({ status: "OK", result })) };
+  };
+  try {
+    await assert.rejects(confirmMapIdle(config, args), /independently active/);
+    assert.equal(writes.length, 0);
+    active = true;
+    const recorded = await confirmMapIdle(config, args);
+    assert.equal(recorded.atRest, true);
+    assert.equal(recorded.standing, "candidate");
+    assert.equal(writes.length, 1);
+    assert.match(writes[0], /unchanged_for = 5300ms, request_open = false/);
+    assert.match(writes[0], /standing = 'active'/);
+    assert.match(writes[0], /INSERT RELATION IGNORE INTO supported_by/);
+    const bad = { ...args, idleProofSha256: "0".repeat(64) };
+    await assert.rejects(confirmMapIdle(config, bad), /hash mismatch/);
+    assert.equal(writes.length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
