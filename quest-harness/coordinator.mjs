@@ -19,6 +19,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { createBrowserExtension } from "./mapper-browser.mjs";
 import { createInterceptorBrowserExtension } from "./mapper-interceptor.mjs";
 import { createMapperExtension } from "./mapper-db.mjs";
+import { createFeatureProposalExtension } from "./mapper-feature.mjs";
 import { createTransitionExtension } from "./mapper-transition.mjs";
 import { createCaseProgressExtension } from "./mapper-case.mjs";
 import { createCaseContractProposalExtension } from "./case-contract.mjs";
@@ -131,9 +132,12 @@ export const REVIEWER_INSTRUCTIONS = `You are an independent Quest evidence revi
 You receive one candidate claim ID and a domain. Call inspect_claim_evidence to read
 the exact linked occurrence, verified artifact bytes, visible snapshot excerpts and,
 for navigation, the before/action/after receipt. Inspect every observation preview
-and its definition before deciding. Only accept when the narrow existence or visible
-UI navigation assertion is directly supported. Supply one concrete visible quote per
-observation, all reviewed evidence IDs, and a reason that names the supported fact.
+and its definition before deciding. Only accept when the narrow existence, visible
+UI navigation, or feature-to-screen assertion is directly supported. For a feature
+candidate, the visible anchor must name the capability and the independently active
+presence must identify the screen; a route prefix or generic page title alone is not
+enough. Supply one concrete visible quote per observation, all reviewed evidence IDs,
+and a reason that names the supported fact.
 If an artifact is missing a digest, a preview omits the needed fact, or the UI change
 is ambiguous, leave the claim candidate. For a verified semantic mismatch, call
 record_review_decision with outcome declined. For an incomplete or ambiguous
@@ -210,8 +214,13 @@ before capture, use the returned short-lived element refs for interact_page. The
 record_map_presence to link captures, observations, states, and candidate claims in
 SurrealDB. For an exercised UI action, capture a before observation, use interact_page,
 capture an after observation, record both, and use record_map_ui_transition with its
-verified receipt. The database tools check evidence bytes and mapping gaps. Never claim
-a workflow transition from presence alone, or a durable outcome or at_rest from a single
+verified receipt. The database tools check evidence bytes and mapping gaps. After an independently
+active presence claim is available, use read_feature_opportunities for a screen and
+propose_feature_screen only when a generic visible heading or navigation anchor
+supports a named user capability and purpose. Reuse a feature across screens when
+the observed UI supports it; never create one feature per screen by default. The
+feature relation remains a candidate until independent review. Never claim a
+workflow transition from presence alone, or a durable outcome or at_rest from a single
 capture. Do not invent unseen routes, roles, or populated states.
 For a focused unsettled state, record presence from a before capture, then use
 verify_idle_page to obtain a timed five-second no-action proof and an after
@@ -740,17 +749,19 @@ export async function runMappingJob(config, { models } = {}) {
     requireManifest: Boolean(config.browser.interceptor),
   };
   const db = createMapperExtension(mappingConfig);
+  const feature = createFeatureProposalExtension(mappingConfig);
   const transition = createTransitionExtension(mappingConfig);
   const caseProgress = createCaseProgressExtension(mappingConfig);
   const caseContract = createCaseContractProposalExtension(mappingConfig);
   const coordinator = createCoordinatorExtension({
-    mapperExtensions: [browser, db, transition, caseProgress, caseContract],
+    mapperExtensions: [browser, db, feature, transition, caseProgress, caseContract],
     mapperModel,
     mapperMaxTurns: config.mapperMaxTurns ?? 40,
   });
   const registry = createRegistry();
   registry.install(browser);
   registry.install(db);
+  registry.install(feature);
   registry.install(transition);
   registry.install(caseProgress);
   registry.install(caseContract);
@@ -836,6 +847,7 @@ export async function runMappingGoal(config, {
       ? createInterceptorBrowserExtension(browserConfig)
       : createBrowserExtension(browserConfig);
     return [browser, createMapperExtension(mappingConfig),
+      createFeatureProposalExtension(mappingConfig),
       createTransitionExtension(mappingConfig), createCaseProgressExtension(mappingConfig),
       createCaseContractProposalExtension(mappingConfig),
       createBootstrapExtension({ ...mappingConfig,
