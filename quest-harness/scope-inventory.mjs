@@ -12,6 +12,7 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
 const EVIDENCE_ID = /^(?:ui_observation|interaction_occurrence|artifact):[a-z][a-z0-9_]{0,79}$/;
 const CLAIM_ID = /^claim:[a-z][a-z0-9_]{0,79}$/;
+const REVIEWABLE_CLAIM = /^claim:map_(?:presence|transition|feature)_[a-f0-9]{24}$/;
 const INTEGRITY_ID = /^[a-z][a-z0-9_]{0,63}:[a-z][a-z0-9_]{0,79}$/;
 const INTEGRITY_RULE = /^[a-z][a-z0-9 -]{0,79}$/;
 const STATE_LIMIT = 50;
@@ -325,16 +326,19 @@ export async function readScopeInventory(rawConfig) {
       claimStanding: { basis: 'claims supporting inventoried case evidence', active: 0,
         candidate: 0, disputed: 0, withdrawn: 0, other: 0, linkedEvidenceCount: 0,
         candidateClaimIds: [] },
+       reviewQueue: { basis: 'same-context direct UI evidence', candidateClaimIds: [], count: 0,
+         scannedComplete: true },
        frontier: emptyFrontier(),
        pendingIdleProofs: { count: 0, sample: [], more: false,
          scannedComplete: false, truncationReason: 'scope_not_bootstrapped',
          verificationFailures: { count: 0, byReason: {} }, notReady: {} } };
   }
-  const [caseRows, coverage, gaps, check] = await sql(config, [
+  const [caseRows, coverage, gaps, check, candidateRows] = await sql(config, [
     `SELECT id, source_id, area, label, context, status, observed_context, derived_from, superseded_by, contract_ref, evidence_refs FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id LIMIT 1001`,
     `RETURN fn::coverage_report(${application}, ${scope})`,
     `RETURN fn::list_mapping_gaps(${application}, NONE, { scope: ${scope}, parts: ["gaps", "by_kind"], records: 20 })`,
     `RETURN fn::check_map(NONE, { scope: ${scope} })`,
+    `SELECT id FROM claim WHERE application = ${application} AND standing = 'candidate' AND basis = 'observed' AND source = 'app_explorer' LIMIT 1001`,
   ].join(';\n') + ';');
   if (!Array.isArray(caseRows) || caseRows.length > 1000) {
     throw new Error('Scoped coverage inventory is missing or exceeds 1000 cases');
@@ -377,6 +381,33 @@ export async function readScopeInventory(rawConfig) {
     const standing = claim.standing;
     claimStanding[['active', 'candidate', 'disputed', 'withdrawn'].includes(standing) ? standing : 'other']++;
   }
+  if ((candidateRows ?? []).length > 1000) {
+    throw new Error('Scoped observed candidate review queue exceeds 1000 claims');
+  }
+  const candidates = [...new Set((candidateRows ?? []).map((item) => idText(item.id)))]
+    .filter((claimId) => REVIEWABLE_CLAIM.test(claimId)).sort();
+  let reviewable = [];
+  if (candidates.length) {
+    const [supports] = await sql(config,
+      `SELECT in, out FROM supported_by WHERE in IN [${candidates.join(',')}] LIMIT 3001;`);
+    if (supports.length > 3000) throw new Error('Scoped candidate review support exceeds 3000 relationships');
+    const observations = [...new Set(supports.map((item) => idText(item.out)))]
+      .filter((evidenceId) => /^ui_observation:[a-z][a-z0-9_]{0,79}$/.test(evidenceId));
+    if (observations.length) {
+      if (observations.length > 1000) throw new Error('Scoped candidate review evidence exceeds 1000 observations');
+      const [rows] = await sql(config,
+        `SELECT id, application, context, source FROM ui_observation WHERE id IN [${observations.join(',')}] LIMIT 1001;`);
+      if (rows.length > 1000) throw new Error('Scoped candidate review evidence exceeds 1000 observations');
+      const scoped = new Set(rows.filter((item) => idText(item.application) === application &&
+        idText(item.context) === context && item.source === 'app_explorer')
+        .map((item) => idText(item.id)));
+      const supported = new Set(supports.filter((item) => scoped.has(idText(item.out)))
+        .map((item) => idText(item.in)));
+      reviewable = candidates.filter((claimId) => supported.has(claimId));
+    }
+  }
+  const reviewQueue = { basis: 'candidate observed mapper claims with same-context direct UI observation support',
+    candidateClaimIds: reviewable, count: reviewable.length, scannedComplete: true };
   const frontier = await readFrontier(config, context, activeCaseRows, evidenceIds);
   const pending = config.allowedOrigin && path.isAbsolute(config.evidenceRoot ?? '') ?
     await readPendingIdleProofs(config) :
@@ -402,7 +433,7 @@ export async function readScopeInventory(rawConfig) {
     checkMap: { number: typeof checkReport?.number === 'number' ? checkReport.number : null,
       rulesChecked: typeof checkReport?.rules_checked === 'number' ? checkReport.rules_checked : null,
       ...integrity },
-    claimStanding, frontier,
+    claimStanding, reviewQueue, frontier,
     pendingIdleProofs: { count: pending.count,
       sample: pending.items.slice(0, 10), more: pending.items.length > 10,
       scannedComplete: pending.scannedComplete,
