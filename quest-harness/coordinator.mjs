@@ -121,8 +121,9 @@ distinguishes current-context mapper leads, reviewer backlog, other map work,
 and incomplete source windows. If it is not exhausted, report the finite
 reason per remaining category rather than asserting a completed map.
 Once mapping reaches a safe stopping
-point, choose case-linked candidateClaimIds from the inspected scope for independent
-review, up to the review budget. After each review, inspect the scope again. A failed
+point, choose candidateClaimIds from the inspected scope for independent
+review, up to the review budget. A separate browser-free review sweep can include
+direct observed candidates not yet linked to a coverage case. After each review, inspect the scope again. A failed
 or inconclusive review remains candidate; do not retry it in this goal. Report
 accepted and remaining candidates.`;
 
@@ -137,7 +138,9 @@ If an artifact is missing a digest, a preview omits the needed fact, or the UI c
 is ambiguous, leave the claim candidate. For a verified semantic mismatch, call
 record_review_decision with outcome declined. For an incomplete or ambiguous
 review, call it with outcome inconclusive. Give a concrete reason; the tool binds
-exact case-linked evidence and never promotes a claim. Report the decision ID. Do not infer
+exact same-context evidence and never promotes a claim. A claim may lack
+coverage-case linkage; review its direct verified capture without treating
+review as reconciliation of that case. Report the decision ID. Do not infer
 account identity, permissions, persistence, hidden effects, or business outcomes.
 You have no browser or mapper authoring tools. Report the claim ID, decision and
 evidence IDs without credentials or personal values.`;
@@ -614,7 +617,7 @@ export function createGoalControlCoordinatorExtension({
     tools: [inspect, delegate] });
 }
 
-/** The coordinator can dispatch only case-linked candidates from a fresh scoped read. */
+/** The coordinator dispatches candidates from a fresh scoped reader. */
 export function createGoalReviewerCoordinatorExtension({
   goal, inventoryReader, scopeForDomain, reviewerExtension, reviewerModel,
   reviewerInstructions = REVIEWER_INSTRUCTIONS, reviewerMaxTurns = 8,
@@ -625,7 +628,7 @@ export function createGoalReviewerCoordinatorExtension({
   }
   const review = defineTool({
     name: 'delegate_claim_review',
-    description: 'Spawn an independent evidence reviewer for one case-linked candidate observed claim. It has no browser or mapper tools.',
+    description: 'Spawn an independent evidence reviewer for one scoped candidate observed claim. It has no browser or mapper tools.',
     parameters: obj({ domain: str({ minLength: 1 }), claimId: str({ minLength: 1 }) }),
     replay: 'safe',
     execute: async (args, api, context) => {
@@ -635,7 +638,7 @@ export function createGoalReviewerCoordinatorExtension({
       }
       const inventory = await inventoryReader(args.domain);
       if (!(inventory.claimStanding?.candidateClaimIds ?? []).includes(args.claimId)) {
-        throw new Error('Claim is not a case-linked candidate in the current scope');
+        throw new Error('Claim is not a candidate in the current scoped review queue');
       }
       const scope = scopeForDomain ? await scopeForDomain(args.domain) : goal.scope;
       if (!scope) throw new Error('Domain has no resolved mapping scope');
