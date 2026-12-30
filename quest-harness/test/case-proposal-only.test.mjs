@@ -60,6 +60,12 @@ test('proposal queue inspects only open cases without contracts and admits only 
   assert.equal(queue.blockedCounts.evidence_not_one_state_action_path, 2);
   assert.equal(queue.blockedCounts.already_proposed, 1);
   assert.equal(queue.scannedComplete, true);
+  assert.deepEqual(queue.blockedCases.map((item) =>
+    [item.caseSourceId, item.blockers]), [
+    ['fixture.blocked', ['evidence_not_one_state_action_path']],
+    ['fixture.proposed', ['already_proposed']],
+    ['fixture.shape', ['evidence_not_one_state_action_path']],
+  ]);
 });
 
 test('domain-only Pi coordinator delegates one exact proposal to a child with only two proposal tools', async () => {
@@ -145,3 +151,4 @@ test('domain-only proposal startup builds the default child extension without su
   assert.equal(result.status, 'done');
   assert.equal(result.proposalsDelegated, 0);
 });
+
