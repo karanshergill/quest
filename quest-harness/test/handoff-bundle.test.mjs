@@ -133,8 +133,8 @@ test('blind reviewer reconstructs a two-state action and open blocker from the b
     fx.handoff.inventory.cases[0].reason = 'Awaiting independent case review';
     fx.handoff.inventory.gaps = { number: 1, sample: [] };
     fx.handoff.inventory.gapDiagnostics = { number: 1,
-      byKind: [{ kind: 'unclassified_occurrence', count: 1 }],
-      items: [{ key: 'gap_next', kind: 'unclassified_occurrence',
+      byKind: [{ kind: 'unclassified occurrence', count: 1 }],
+      items: [{ key: 'gap_next', kind: 'unclassified occurrence',
         id: 'interaction_occurrence:next', reasonCode: 'review_pending',
         disposition: 'needs_review', reason: 'Action classification is awaiting review',
         wouldCloseIt: 'Independent supported classification of recorded action' }],
@@ -193,7 +193,7 @@ test('blind reviewer reconstructs a two-state action and open blocker from the b
     assert.equal(trace.blockerCertificate.contractReview.scannedComplete, false);
     assert.equal(bundleGapDiagnostics(review).indexed, 1);
     assert.equal(bundleGapDiagnostics(review).items[0].id, 'interaction_occurrence:next');
-    assert.match(review.report, /unclassified_occurrence/);
+    assert.match(review.report, /unclassified occurrence/);
     assert.equal(trace.boundaries.identity, 'unknown unless independently verified');
     assert.deepEqual(bundleRecordIndex(review).cases[0].routes, ['/details', '/home']);
     assert.equal(bundleGraph(review).counts.leadsTo, 1);
