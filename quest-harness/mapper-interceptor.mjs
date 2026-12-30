@@ -383,8 +383,11 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
       const page = pages[0];
       const pending = new Set();
       let lastNetworkActivity = 0;
+      let navigations = 0;
+      const onNavigation = () => { navigations++; };
       const onRequest = (request) => { pending.add(request); lastNetworkActivity = Date.now(); };
       const onSettled = (request) => { pending.delete(request); lastNetworkActivity = Date.now(); };
+      page.on('framenavigated', onNavigation);
       page.on('request', onRequest);
       page.on('requestfinished', onSettled);
       page.on('requestfailed', onSettled);
@@ -429,7 +432,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
         }, token);
         const start = Date.now();
         await page.waitForTimeout(5250);
-        if ((await current()).url !== tab.url || page.url() !== tab.url) {
+        if ((await current()).url !== tab.url || page.url() !== tab.url || navigations !== 0) {
           throw new Error('Managed tab navigated during idle verification');
         }
         const final = redactText(JSON.stringify(await command('read', ['--full']), null, 2));
@@ -447,7 +450,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
           return result;
         }, token);
         const unchangedForMs = endedAtMs - start;
-        if ((await current()).url !== tab.url || page.url() !== tab.url ||
+        if ((await current()).url !== tab.url || page.url() !== tab.url || navigations !== 0 ||
             unchangedForMs < 5000 || unchangedForMs > 30_000 ||
             probe.mutations !== 0 || probe.events !== 0 ||
             probe.scrollX !== probe.initialScrollX || probe.scrollY !== probe.initialScrollY ||
@@ -496,6 +499,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
             if (value?.token === probeToken) { value.stop(); delete window.__questIdleProbe; }
           }, token);
         } catch { /* A navigation may have destroyed the probe. */ }
+        page.off('framenavigated', onNavigation);
         page.off('request', onRequest);
         page.off('requestfinished', onSettled);
         page.off('requestfailed', onSettled);
