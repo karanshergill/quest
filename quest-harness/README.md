@@ -237,7 +237,15 @@ accepts a claim, or reconciles a case. A blocked endpoint repair is counted
 while other verified cases proceed to independent review. The campaign stops
 with a provisional status such as `stalled` or `budget_exhausted`, not a claim
 of whole-app coverage. The operator config can set `maxMappingRounds`,
-`maxIdleMappingRounds`, `maxReviewsPerGoal`, and `maxCasesPerReviewGoal`.
+`maxIdleMappingRounds`, `maxControlFocusMisses`, `maxReviewsPerGoal`,
+and `maxCasesPerReviewGoal`. If a mapping round records no new UI action
+while verified controls remain, the next Pi root prioritizes one inspected
+control page. A mapper must produce a receipt-backed attempt or identify a
+finite blocker for the visible lead. Two focused rounds without new recorded
+action evidence return `control_followup_blocked`; they do not mark the page
+or application complete. The control delegation tool reports the exact page
+keys and whether any scoped action was recorded, without attributing another
+action to those keys.
 Set `campaignEndpointClosure: false` only to omit that repair phase.
 An interrupted phase returns a fresh best-effort inventory and a nonzero CLI
 exit status.
