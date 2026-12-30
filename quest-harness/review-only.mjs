@@ -46,7 +46,7 @@ async function priorDecisions(config, applicationId, scopeId) {
     ['declined', 'inconclusive'].includes(row.outcome)).map((row) => id(row.subject)));
 }
 
-const CLAIM = /^claim:map_(?:presence|transition)_[a-f0-9]{24}$/;
+const CLAIM = /^claim:map_(?:presence|transition|feature)_[a-f0-9]{24}$/;
 const MAX_EXCLUSIONS = 2000;
 const CASE = /^coverage_case:[a-z][a-z0-9_]{0,79}$/;
 const CONTRACT = /^quest_case_contract:[a-z][a-z0-9_]{0,79}$/;
