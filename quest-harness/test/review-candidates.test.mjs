@@ -11,7 +11,7 @@ test('scoped review queue includes direct observed claims without case linkage',
     readGaps: async (_config, options) => {
       assert.equal(options.kind, 'waiting for review');
       return { number: 3, scannedComplete: true, items: [
-        { kind: 'waiting for review', id: presence, reasonCode: 'claim_not_case_linked' },
+        { kind: 'waiting for review', id: presence, reasonCode: 'unlinked_claim_review_pending' },
         { kind: 'waiting for review', id: navigation, reasonCode: 'candidate_claim_pending' },
         { kind: 'waiting for review', id: 'claim:other', reasonCode: 'candidate_claim_pending' },
       ] };
