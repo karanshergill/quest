@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyOccurrence, readOccurrenceBlockers } from '../occurrence-diagnostics.mjs';
+import { classifyOccurrence, exactRecordId, readOccurrenceBlockers } from '../occurrence-diagnostics.mjs';
 
 const UI = 'ui_observation:map_a';
 const NETWORK = 'interaction_occurrence:net_a';
@@ -105,4 +105,68 @@ test('scoped read reports the exact gap without accepting a claim', async () => 
   assert.equal(replies.length, 0);
   assert.match(statements[0], /mapping_scope:fixture/);
   assert.ok(statements.every((text) => !/\b(?:INSERT|UPDATE|DELETE)\b/.test(text)));
+});
+
+test('numeric and escaped Surreal record IDs are accepted as data', () => {
+  assert.equal(exactRecordId({ tb: 'instance_of', id: 42 }, 'instance_of', 'link.id'),
+    'instance_of:42');
+  assert.equal(exactRecordId('ui_state:⟨open-state⟩', 'ui_state', 'state.id'),
+    'ui_state:⟨open-state⟩');
+  assert.equal(exactRecordId('claim:' + String.fromCharCode(96) + 'case-review' +
+    String.fromCharCode(96), 'claim', 'claim.id'),
+    'claim:' + String.fromCharCode(96) + 'case-review' + String.fromCharCode(96));
+  assert.throws(() => exactRecordId('claim:42', 'ui_state', 'state[2].id'),
+    /Wrong record table at state\[2\]\.id \(expected=ui_state, actual=claim\)/);
+  assert.throws(() => exactRecordId('claim:42; DELETE claim', 'claim', 'claim[2].id'),
+    /Unsupported record key at claim\[2\]\.id/);
+});
+
+test('scoped reads use parsed record literals for numeric relation IDs', async () => {
+  const state = 'ui_state:⟨open-state⟩';
+  const link = 'instance_of:42';
+  const claim = 'claim:77';
+  const page = { number: 1,
+    gaps: [{ gap: 'unclassified occurrence', id: { tb: 'ui_observation', id: 42 } }] };
+  const ok = (result) => ({ status: 'OK', result });
+  const replies = [
+    [ok(page)],
+    [ok([{ id: 'ui_observation:42', application: 'application:fixture' }]),
+      ok([]), ok([{ id: link, in: 'ui_observation:42', out: state }]),
+      ok([{ in: 'ui_observation:42', out: 'artifact:91' }])],
+    [ok([{ id: state, parent: 'screen:home' }]),
+      ok([{ in: claim, out: link }])],
+    [ok([{ id: claim, application: 'application:fixture',
+      standing: 'candidate', basis: 'observed', source: 'caido' }]),
+    ok([{ in: claim, out: 'ui_observation:42' }])],
+    [ok(page)],
+  ];
+  const statements = [];
+  const report = await readOccurrenceBlockers({
+    applicationId: 'fixture', scopeId: 'fixture', namespace: 'quest',
+    database: 'fixture', username: 'root', password: 'test',
+    fetchImpl: async (_url, request) => {
+      statements.push(request.body);
+      return { ok: true, json: async () => replies.shift() };
+    },
+  });
+  assert.equal(report.scannedComplete, true);
+  assert.equal(report.blockers[0].reasonCode, 'specialist_review_pending');
+  assert.deepEqual(report.blockers[0].candidateClaimIds, [claim]);
+  assert.match(statements[1], /type::record\("ui_observation:42"\)/);
+  assert.match(statements[2], /type::record\("instance_of:42"\)/);
+  assert.match(statements[2], /type::record\("ui_state:⟨open-state⟩"\)/);
+  assert.equal(replies.length, 0);
+});
+
+test('malformed gap IDs fail with field context and without echoing the key', async () => {
+  const invalid = 'ui_observation:unsafe; DELETE claim';
+  await assert.rejects(readOccurrenceBlockers({
+    applicationId: 'fixture', scopeId: 'fixture', namespace: 'quest',
+    database: 'fixture', username: 'root', password: 'test',
+    fetchImpl: async () => ({ ok: true, json: async () => [
+      { status: 'OK', result: { number: 1,
+        gaps: [{ gap: 'unclassified occurrence', id: invalid }] } },
+    ] }),
+  }), (error) => /gaps\[0\]\.id/.test(error.message) &&
+    !error.message.includes(invalid));
 });
