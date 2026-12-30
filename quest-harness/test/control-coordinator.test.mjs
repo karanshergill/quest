@@ -79,6 +79,10 @@ test('root delegates only the inspected verified page to an isolated mapper', as
     assert.ok(delegation);
     const payload = JSON.parse(delegation.model[0].content.find((part) => part.type === 'text').text);
     assert.notEqual(payload.mapperConversationId, root.id);
+    assert.deepEqual(payload.controlPageOutcome.selectedControlKeys, [lead.key]);
+    assert.equal(payload.controlPageOutcome.status, 'no_recorded_action_evidence');
+    assert.equal(payload.controlPageOutcome.newRecordedActions, 0);
+    assert.equal(payload.controlPageOutcome.nextCursor, 'next-token');
     await (await root.submit(request, context)).wait(context);
     assert.equal(captured.length, 1);
   } finally {
