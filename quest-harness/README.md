@@ -66,6 +66,36 @@ probe, route, application ID, observation-context ID, scope ID, or case queue is
 required in the public goal. Explicit Interceptor settings remain available in
 the private operator config when a profile must be selected.
 
+### Browser readiness before Pi mapping
+
+The domain goal performs a read-only Interceptor preflight before starting the Pi
+coordinator. It lists connected Chromium contexts and tabs and selects the
+unique in-scope profile lane. A missing context, unavailable tab inventory, or
+ambiguous profile lane returns `browser_blocked` in a campaign with a specific
+`browserReadiness.blockers` code. The campaign refreshes the SurrealDB inventory
+and stops without spending mapper rounds. An explicitly configured mapper tab
+group that is already outside scope is also blocked. A read-only tab list
+cannot establish that login succeeded or that a tab was redirected; a managed
+tab opened later is checked against exact origin scope by the browser adapter.
+
+Timed idle proof needs a separate loopback CDP endpoint. Set
+`browser.interceptor.idleCdpUrl` in the private operator config when the same
+Chromium process exposes one. The preflight checks its `/json/version` endpoint
+without attaching to or driving a page. `idleCdp_not_configured` and
+`idle_cdp_unavailable` are recorded as limitations, not blockers for ordinary
+UI mapping. A reachable endpoint alone does not prove a particular page is
+idle; `verify_idle_page` still checks the exact managed tab and in-flight
+requests at proof time.
+
+For a remote desktop restart, use the same persistent Chromium profile root
+and the installed unpacked Interceptor extension directory. The operator owns
+those paths; keep them in private machine configuration. Start the desktop
+display before Chromium, expose CDP only on loopback, and verify
+`interceptor contexts --json` and the loopback `/json/version` endpoint before
+running a campaign. Do not launch a second Chromium against an active profile;
+its flags may not be applied to the running process. The harness does not
+automate sign-in or choose an account.
+
 Log in to the model provider on that machine through Pi before the run. Then:
 
 ```sh
