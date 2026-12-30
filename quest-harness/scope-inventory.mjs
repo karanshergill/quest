@@ -130,7 +130,9 @@ export async function readControlLeads(config, observationRows, interactionRows,
       observationsVerified: 0, interactionsScanned: 0,
       outOfWindowInteractionCount: 0, outOfWindowInteractions: { count: 0, sample: [] },
       sourceWindow, sourceTruncated, snapshotCutoff: source.snapshotCutoff ?? null,
-      newerEvidenceDeferred: Boolean(source.newerEvidenceDeferred), truncated: sourceTruncated };
+      newerEvidenceDeferred: Boolean(source.newerEvidenceDeferred), truncated: sourceTruncated,
+      verificationTruncated: false, verifiedRouteKeys: [], verifiedControlCount: 0,
+      attemptedVerifiedControlCount: 0, unattemptedVerifiedControlCount: 0 };
   }
   let derived;
   try {
@@ -147,6 +149,8 @@ export async function readControlLeads(config, observationRows, interactionRows,
   }
   const routes = derived.routes.slice(0, STATE_LIMIT).map((route) => ({
     key: route.key, controlCount: route.controlCount,
+    attemptedControlCount: route.attemptedControlCount,
+    unattemptedControlCount: route.unattemptedControlCount,
     controlsTruncated: route.controlsTruncated || route.controls.length > CONTROL_PER_ROUTE,
     capturesWithoutParsedControls: route.capturesWithoutParsedControls,
     attributedAttemptCount: route.attributedAttemptCount ?? 0,
@@ -162,7 +166,15 @@ export async function readControlLeads(config, observationRows, interactionRows,
   const unparsedCaptureCount = derived.routes.reduce((sum, route) =>
     sum + route.capturesWithoutParsedControls, 0);
   return { status: 'verified_leads', routes,
+    verifiedRouteKeys: derived.routes.map((route) => route.key),
     routeCount: derived.routes.length, moreRoutes: derived.routes.length > STATE_LIMIT,
+    verifiedControlCount: derived.routes.reduce((sum, route) => sum + route.controlCount, 0),
+    attemptedVerifiedControlCount: derived.routes.reduce((sum, route) =>
+      sum + route.attemptedControlCount, 0),
+    unattemptedVerifiedControlCount: derived.routes.reduce((sum, route) =>
+      sum + route.unattemptedControlCount, 0),
+    verificationTruncated: derived.scanTruncated ||
+      derived.routes.some((route) => route.parsedControlsTruncated),
     moreControls: routes.some((route) => route.controlsTruncated),
     unparsedCaptureCount, parsingIncomplete: unparsedCaptureCount > 0,
     ambiguousInteractions: derived.ambiguousInteractions.slice(0, SAMPLE_LIMIT),
@@ -240,7 +252,9 @@ async function readFrontier(config, context, caseRows, evidenceIds) {
   const allStates = [...stateMap.values()].sort((a, b) => a.key.localeCompare(b.key));
   const controls = await readControlLeads({ ...config, contextId: context },
     observations, interactions, { ...scanned, snapshotCutoff });
-  const represented = new Set((controls.routes ?? []).map((route) => route.key));
+  const represented = new Set(controls.verifiedRouteKeys ??
+    (controls.routes ?? []).map((route) => route.key));
+  delete controls.verifiedRouteKeys;
   const unrepresented = allStates.filter((state) => !represented.has(state.key));
   controls.unrepresentedObservedStates = {
     count: unrepresented.length,
