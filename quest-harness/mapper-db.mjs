@@ -424,7 +424,7 @@ export async function confirmMapIdle(rawConfig, args) {
   }
   const proof = JSON.parse(await readFile(proofPath, "utf8"));
   const expectedIds = ["idleId", "beforeSourceId", "afterSourceId"];
-  for (const field of expectedIds) if (proof[field] !== args[field]) throw new Error("Idle proof source IDs disagree");
+  for (const field of ["sourceJobId", ...expectedIds]) if (proof[field] !== args[field]) throw new Error("Idle proof source IDs disagree");
   if (proof.requestOpen !== false || proof.domMutations !== 0 || proof.userEvents !== 0 ||
       !Number.isInteger(proof.unchangedForMs) || proof.unchangedForMs < 5000 ||
       proof.unchangedForMs > 30_000) {
