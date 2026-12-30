@@ -582,7 +582,7 @@ export function createGoalControlCoordinatorExtension({
     replay: 'safe',
     execute: async (args, api, context) => {
       if (!SLICE.test(args.sliceId)) throw new Error('sliceId must be a short stable slug');
-      const { state, page } = await checked(args);
+      const { inventory: beforeInventory, state, page } = await checked(args);
       if (page.status !== 'verified_leads' || !page.returned ||
           page.pageToken !== args.pageToken ||
           typeof page.snapshotCutoff !== 'string') {
@@ -631,10 +631,34 @@ export function createGoalControlCoordinatorExtension({
           focusKeys: [args.routeKey], jobId, pageKey };
         dispatch.slices[pageKey] = { taskId: api.taskId, domain: args.domain, jobId };
       }, context);
-      return dispatchMapper(job, api, context, {
+      const child = await dispatchMapper(job, api, context, {
         mapperExtensions: [mapperExtension], mapperModel, mapperInstructions,
         mapperMaxTurns, durableJob: true,
       });
+      const payload = JSON.parse(child.output[0].text);
+      let actionOutcome = { status: 'verification_unavailable', newRecordedActions: null };
+      try {
+        const afterInventory = await inventoryReader(args.domain);
+        const before = beforeInventory.frontier?.interactionsTotal ?? 0;
+        const after = afterInventory.frontier?.interactionsTotal ?? 0;
+        if (Number.isInteger(before) && Number.isInteger(after) && before >= 0 && after >= 0) {
+          const delta = Math.max(0, after - before);
+          actionOutcome = { status: delta > 0
+            ? 'scoped_action_recorded_unattributed'
+            : 'no_recorded_action_evidence',
+            newRecordedActions: delta };
+        }
+      } catch { /* A failed read is never evidence of an attempt. */ }
+      return { output: [{ type: 'text', text: JSON.stringify({
+        ...payload,
+        controlPageOutcome: {
+          ...actionOutcome, routeKey: args.routeKey,
+          selectedControlKeys: page.controls.map((item) => item.key),
+          nextCursor: page.nextCursor,
+          boundary: 'A scoped action count does not attribute a receipt to this page. ' +
+            'Only a verified attemptedControlKey can do that. No action count is not a completed page.',
+        },
+      }) }] };
     },
   });
   return defineExtension({ name: 'quest-goal-control-coordinator',
