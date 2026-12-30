@@ -227,14 +227,26 @@ export function createBrowserExtension(config) {
         try { await fs.access(file); throw new Error('Incomplete idle capture already exists: ' + file); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
       }
-      const page = await selectedPage(before.url, false);
-      if (safeUrl(page.url(), allowedOrigins) !== before.url) {
-        throw new Error('Current URL differs from the prior capture');
+      const context = await browserContext();
+      const matchingPages = context.pages().filter((candidate) => {
+        try { return safeUrl(candidate.url(), allowedOrigins) === before.url; }
+        catch { return false; }
+      });
+      if (matchingPages.length !== 1) {
+        throw new Error('Idle proof needs exactly one matching scoped tab');
+      }
+      const page = matchingPages[0];
+      const fullUrl = page.url();
+      if (before.fullUrlSha256 && digest(Buffer.from(fullUrl)) !== before.fullUrlSha256) {
+        throw new Error('Current full URL differs from the prior capture');
       }
       const pending = new Set();
       let lastNetworkActivity = 0;
+      let navigations = 0;
+      const onNavigation = () => { navigations++; };
       const onRequest = (request) => { pending.add(request); lastNetworkActivity = Date.now(); };
       const onSettled = (request) => { pending.delete(request); lastNetworkActivity = Date.now(); };
+      page.on('framenavigated', onNavigation);
       page.on('request', onRequest);
       page.on('requestfinished', onSettled);
       page.on('requestfailed', onSettled);
@@ -269,7 +281,7 @@ export function createBrowserExtension(config) {
         }, token);
         const start = Date.now();
         await page.waitForTimeout(5250);
-        if (safeUrl(page.url(), allowedOrigins) !== before.url) throw new Error('Page navigated during idle verification');
+        if (page.url() !== fullUrl || navigations !== 0) throw new Error('Page navigated during idle verification');
         const finalSnapshot = redactText(await page.locator('body').ariaSnapshot({ timeout: 10_000 }));
         const finalScreenshot = await page.screenshot({ fullPage: true });
         const endedAtMs = Date.now();
@@ -292,6 +304,7 @@ export function createBrowserExtension(config) {
             probe.width !== probe.initialWidth || probe.height !== probe.initialHeight ||
             digest(Buffer.from(finalSnapshot)) !== before.snapshotSha256 ||
             digest(finalScreenshot) !== digest(startScreenshot) ||
+            page.url() !== fullUrl || navigations !== 0 ||
             pending.size !== 0 || endedAtMs - lastNetworkActivity < 1000) {
           throw new Error('View changed or a request remained open during idle verification');
         }
@@ -333,6 +346,7 @@ export function createBrowserExtension(config) {
             if (value?.token === probeToken) { value.stop(); delete window.__questIdleProbe; }
           }, token);
         } catch { /* Navigation may have destroyed the probe. */ }
+        page.off('framenavigated', onNavigation);
         page.off('request', onRequest);
         page.off('requestfinished', onSettled);
         page.off('requestfailed', onSettled);
