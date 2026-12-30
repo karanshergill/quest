@@ -18,10 +18,18 @@ Add the following private operator settings on the VPS (never commit them):
 }
 ```
 
-When configured, the Pi coordinator can spawn a bounded proxy collection child after the\ndomain scope is materialized. A missing project, service, SDK, or authentication\nreturns an unavailable status for that optional phase. A mapper run remains\npossible without proxy captures. The child never creates UI claims.\n\nInstall the official SDK in the VPS harness environment. First run the redacted, read-only availability check; it never imports metadata or reads raw traffic. It reports whether the operator setting is missing, the local project cannot be verified, the request list is unavailable, the scoped history is empty, or eligible metadata exists. It does not print PATs, project IDs, URLs, headers, or request bytes. The SDK may maintain a private local auth cache.\n\nThen use a dry run:
+When configured, the Pi coordinator can spawn a bounded proxy collection child after the
+domain scope is materialized. A missing project, service, SDK, or authentication
+returns an unavailable status for that optional phase. A mapper run remains
+possible without proxy captures. The child never creates UI claims.
+
+Install the official SDK in the VPS harness environment. First run the redacted, read-only availability check; it never imports metadata or reads raw traffic. It reports whether the operator setting is missing, the local project cannot be verified, the request list is unavailable, the scoped history is empty, or eligible metadata exists. It does not print PATs, project IDs, URLs, headers, or request bytes. The SDK may maintain a private local auth cache.
+
+Then use a dry run:
 
 ```sh
 npm install --no-save @caido/sdk-client@0.6.0 @urql/core
+node caido-diagnose.mjs --domain work.mercor.com
 node caido-network-cli.mjs --domain work.mercor.com
 node caido-network-cli.mjs --domain work.mercor.com --apply
 ```
@@ -43,7 +51,10 @@ The importer will not create a new application/scope. It reuses the exact
 domain's existing autonomous Quest scope. Dry-run counts and explicit skipped
 and truncated counts help detect missing capture coverage. In particular,
 Caido's project history can contain other accounts or replay traffic; no
-browser correlation is asserted. The handoff's `audit.networkEvidence` verifies\nmetadata file digests and exact origin, samples at most 50 redacted leads, and\nreports `no_scoped_metadata` when none exist. It keeps these leads separate\nfrom browser observations and claims. A future browser/proxy join needs a recorded
+browser correlation is asserted. The handoff's `audit.networkEvidence` verifies
+metadata file digests and exact origin, samples at most 50 redacted leads, and
+reports `no_scoped_metadata` when none exist. It keeps these leads separate
+from browser observations and claims. A future browser/proxy join needs a recorded
 correlation marker or independently checked timing and context, not a shared
 domain alone.
 
