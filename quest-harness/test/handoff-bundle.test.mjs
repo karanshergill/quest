@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createHandoffBundle, verifyHandoffBundle, traceBundleRecord,
   bundleRecordIndex, bundleControlCoverage, bundleGraph, bundleGapDiagnostics } from '../handoff-bundle.mjs';
+import { renderMapReport, REPORT_RENDERER } from '../map-report.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const at = '2026-01-01T00:00:00.000Z';
@@ -263,6 +264,46 @@ test('a diagnostic-only ID has an explicit blocker trace without invented eviden
     assert.deepEqual(cliTrace.evidence, []);
     assert.throws(() => traceBundleRecord(review, 'ui_observation:not_in_diagnostics'), /Unknown/);
     assert.match(review.report, /gap-only trace/);
+  } finally { await rm(fx.temp, { recursive: true, force: true }); }
+});
+
+test('frozen prior report renderers remain verifiable without relaxing bundle integrity', async () => {
+  const fx = await fixture();
+  const currentGuide = 'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id RECORD:ID` to follow a case, claim, observation, or interaction to exact capture IDs. If a diagnostic ID has no exported record, trace gives its gap reason and explicitly reports that no capture is available in this handoff.';
+  const oldGuides = {
+    'evidence-trace-v1': 'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id RECORD:ID` to follow a case, claim, observation, or interaction to exact capture IDs. Gap diagnostics include record IDs that can be traced this way.',
+    'initial-v1': 'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id claim:ID` to follow case or claim evidence to artifact IDs.',
+  };
+  try {
+    await createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
+      destination: fx.destination, domain: 'fixture.example' });
+    const frozen = JSON.parse(gunzipSync(await readFile(fx.destination)).toString('utf8'));
+    assert.equal(frozen.manifest.reportRenderer, REPORT_RENDERER);
+    assert.ok(frozen.reviewGuide.includes(currentGuide));
+    await rm(fx.root, { recursive: true });
+    for (const [renderer, oldGuide] of Object.entries(oldGuides)) {
+      const old = structuredClone(frozen);
+      delete old.manifest.reportRenderer;
+      old.report = renderMapReport(old.handoff, { renderer });
+      old.manifest.reportSha256 = sha(Buffer.from(old.report));
+      old.reviewGuide = old.reviewGuide.replace(currentGuide, oldGuide);
+      const oldPath = path.join(fx.temp, renderer + '.bundle.gz');
+      await writeFile(oldPath, gzipSync(Buffer.from(JSON.stringify(old))));
+      const verified = await verifyHandoffBundle(oldPath);
+      assert.equal(verified.report, old.report);
+      assert.equal(verified.manifest.reportSha256, sha(Buffer.from(old.report)));
+      const altered = structuredClone(old);
+      altered.report += '\nAn unverified coverage claim';
+      altered.manifest.reportSha256 = sha(Buffer.from(altered.report));
+      const alteredPath = path.join(fx.temp, renderer + '-altered.bundle.gz');
+      await writeFile(alteredPath, gzipSync(Buffer.from(JSON.stringify(altered))));
+      await assert.rejects(verifyHandoffBundle(alteredPath), /Redacted report disagrees/);
+    }
+    const unknown = structuredClone(frozen);
+    unknown.manifest.reportRenderer = 'unrecognized-v9';
+    const unknownPath = path.join(fx.temp, 'unknown.bundle.gz');
+    await writeFile(unknownPath, gzipSync(Buffer.from(JSON.stringify(unknown))));
+    await assert.rejects(verifyHandoffBundle(unknownPath), /Redacted report disagrees/);
   } finally { await rm(fx.temp, { recursive: true, force: true }); }
 });
 
