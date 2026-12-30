@@ -66,7 +66,11 @@ test('domain-only review launches no browser or mapper and delegates existing ev
     resolveScope: async () => ({ applicationId: 'fixture',
       contextId: 'fixture', scopeId: 'fixture' }),
     readInventory: async () => ({ cases: [], total: 0,
-      claimStanding: { candidate: 3, candidateClaimIds: candidates } }),
+      claimStanding: { candidate: 1, candidateClaimIds: [claimId] } }),
+    readCandidates: async () => ({ scannedComplete: true,
+      candidateClaimIds: candidates, waitingGapCount: 3,
+      unsupportedClaimCount: 0, unlinkedCandidateCount: 2,
+      source: 'fixture_scoped_gaps' }),
     readDecisions: async () => { observed.queueReads++; return new Set(); },
     readPriorities: async () => [claimId],
     reviewerExtensionsForJob: (job) => {
