@@ -21,6 +21,18 @@ const source = (value) => SOURCE.test(value ?? '') ? value : '[redacted]';
 const route = (value) => ROUTE.test(value ?? '') ? value : '[invalid route]';
 const choice = (value, choices) => choices.has(value) ? value : 'unknown';
 const mark = (value) => value ? 'yes' : 'no';
+const safeNote = (value, max = 240) => typeof value === 'string' ?
+  value.replace(/https?:\/\/[^\s)"']+/gi, '[url]')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[long value]')
+    .replace(/[\r\n|<>\x00-\x1f]/g, ' ').replace(/`/g, "'").slice(0, max) : '—';
+const caseStage = (stage, caseItem) => {
+  if (!stage) return 'not exported';
+  const blocked = rows(stage.blockedCases, 1000).find((item) => item.caseId === caseItem.id);
+  if (blocked) return list(rows(blocked.blockers, 20).map(source), 20);
+  if (rows(stage.eligible, 1000).some((item) => item.caseId === caseItem.id)) return 'eligible';
+  return stage.scannedComplete ? 'not in this stage' : 'scan incomplete';
+};
 const list = (values, cap = 6) => {
   const safe = values.filter(Boolean);
   return safe.length ? `${safe.slice(0, cap).join(', ')}${safe.length > cap ? ` (+${safe.length - cap})` : ''}` : '—';
@@ -92,6 +104,14 @@ export function renderMapReport(raw) {
   const claimAudit = audit.claimReview ?? {};
   const network = audit.networkEvidence ?? {};
   const gap = inventory.gaps ?? {};
+  const diagnostics = inventory.gapDiagnostics ?? null;
+  const diagnosticRows = diagnostics?.items;
+  if (diagnosticRows && (!Array.isArray(diagnosticRows) || diagnosticRows.length > 10000)) {
+    throw new Error('Gap diagnostic index is malformed or too large');
+  }
+  const caseDiagnostics = inventory.caseDiagnostics ?? {};
+  const completeGapIndex = diagnostics?.scannedComplete === true &&
+    diagnosticRows?.length === diagnostics.number && diagnostics.number === gap.number;
   const lines = [
     `# Application map evidence index: ${data.domain}`, '',
     `Handoff fingerprint: \`${data.fingerprintSha256}\``, '',
@@ -119,6 +139,17 @@ export function renderMapReport(raw) {
         list([...new Set(rows(item.evidenceRefs, 1000).flatMap(evidenceRoute))].sort(), 4),
         String(rows(item.evidenceRefs, 1000).length), String(rows(item.mapRecords, 1000).length)])),
     'Case names and page text are omitted here to avoid exposing account content. Source IDs and evidence IDs can be resolved in the private JSON and captures.', '',
+    '### Per-case review blockers', '',
+    ...table(['Case source', 'Status', 'Proposal stage', 'Contract review stage'],
+      cases.map((item) => [source(item.sourceId), choice(item.status, STATUS),
+        caseStage(caseDiagnostics.proposal, item), caseStage(caseDiagnostics.contractReview, item)])),
+    ...table(['Queue stage', 'Scan complete', 'Inspection failures', 'Eligible', 'Blocked cases'],
+      ['proposal', 'contractReview'].map((key) => [key,
+        caseDiagnostics[key] ? mark(caseDiagnostics[key].scannedComplete) : 'not exported',
+        knownCount(caseDiagnostics[key]?.inspectionFailures),
+        knownCount(caseDiagnostics[key]?.eligible?.length),
+        knownCount(caseDiagnostics[key]?.blockedCases?.length)])),
+    'Stage blockers are structural diagnostic codes, not evidence of an external account or application restriction. A failed inspection means the stage is unresolved. The private trace also includes each case\'s recorded reason and decision history.', '',
     '### Reviewed case splits', '',
     ...table(['Split', 'Parent', 'Derived children', 'Assigned evidence', 'Assignment SHA-256', 'Prior review decisions'],
       rows(data.caseSplits, 1000).map((item) => [record(item.id), record(item.parent),
@@ -239,15 +270,33 @@ export function renderMapReport(raw) {
     '## Evidence-reached graph', '',
     ...table(['Definition kind', 'Count'], ['features', 'screens', 'states', 'actions']
       .map((kind) => [kind, String(rows(data.definitions?.[kind], 1000).length)])),
-    ...table(['Relation', 'Count'], ['instanceOf', 'hasScreen', 'offers', 'leadsTo']
-      .map((kind) => [kind, String(rows(data.graph?.[kind], 6000).length)])),
+    ...table(['Relation', 'Total', 'Shown', 'Omitted'], ['instanceOf', 'hasScreen', 'offers', 'leadsTo']
+      .map((kind) => {
+        const total = rows(data.graph?.[kind], 6000).length;
+        return [kind, String(total), String(Math.min(total, 200)),
+          String(Math.max(0, total - 200))];
+      })),
     ...table(['Relation', 'From', 'To', 'Cause'], ['instanceOf', 'hasScreen', 'offers', 'leadsTo']
       .flatMap((kind) => rows(data.graph?.[kind], 200).map((edge) => [kind,
         record(edge.in), record(edge.out), edge.cause ? record(edge.cause) : '—']))),
-    'The graph is limited to definitions reached by this scope’s case and claim evidence; it is not a full source-code or API graph. Each relation above is an exported record, not an inferred workflow effect.', '',
+    'The human table shows up to 200 edges per relation. Use the offline graph command for every exported evidence-reached relation. Relations are records, not inferred workflow effects or application-wide coverage.', '',
     '## Open questions and transport evidence', '',
-    ...table(['Gap kind', 'Record ID'], rows(gap.sample, 20)
-      .map((item) => [source(item.kind), record(item.id)])),
+    ...table(['Gap diagnostic', 'Value'], [
+      ['Reported gaps', knownCount(gap.number)],
+      ['Indexed diagnostics', knownCount(diagnosticRows?.length)],
+      ['Scan complete', completeGapIndex ? 'yes' : 'no'],
+      ['Pages read', knownCount(diagnostics?.pagesRead)],
+      ['Snapshot changed', diagnostics?.snapshotChanged == null ? 'unknown' :
+        mark(diagnostics.snapshotChanged)],
+    ]),
+    ...table(['Gap kind', 'Count'], rows(diagnostics?.byKind, 100)
+      .map((item) => [source(item.kind), knownCount(item.count)])),
+    ...table(['Gap kind', 'Record ID', 'Reason code', 'Disposition', 'Would close it', 'Reason'],
+      (diagnosticRows ?? rows(gap.sample, 20)).map((item) => [
+        source(item.kind), item.id ? record(item.id) : '—', source(item.reasonCode ?? 'unknown'),
+        source(item.disposition ?? 'unknown'), safeNote(item.wouldCloseIt), safeNote(item.reason)])),
+    completeGapIndex ? 'The diagnostic table includes every gap returned by the scoped reader.' :
+      'Gap diagnostic index is incomplete or absent. The table may show only a sample.', '',
     ...table(['Proxy audit', 'Value'], [
       ['Status', source(network.status ?? 'unknown')],
       ['Verified metadata artifacts', String(count(network.verifiedArtifacts))],
