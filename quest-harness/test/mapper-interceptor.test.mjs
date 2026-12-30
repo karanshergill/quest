@@ -271,3 +271,23 @@ test('domain-only Interceptor uses the sole connected context when no scoped tab
     await fs.rm(directory, { recursive: true, force: true });
   }
 });
+
+test('Interceptor leaves idle state unverified without an in-flight request observer', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'quest-interceptor-idle-'));
+  const mock = mockInterceptor();
+  const extension = createInterceptorBrowserExtension(config(directory), { run: mock.run });
+  try {
+    await invoke(extension, 'observe_page', { sourceId: 'idle-before', url: `${origin}/explore` });
+    await assert.rejects(tool(extension, 'verify_idle_page').execute({
+      sourceJobId: 'fixture-001', idleId: 'idle-proof',
+      beforeSourceId: 'idle-before', afterSourceId: 'idle-after', url: `${origin}/explore`,
+    }), /idleCdpUrl for in-flight request evidence/);
+    await assert.rejects(fs.access(path.join(config(directory).evidenceRoot,
+      'job-' + createHash('sha256').update('fixture-001').digest('hex').slice(0, 16),
+      'idle-after.json')), /ENOENT/);
+    assert.equal(mock.calls.some((call) => call[0] === 'act'), false);
+  } finally {
+    await extension.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
