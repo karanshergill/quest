@@ -1,25 +1,64 @@
 import { Buffer } from 'node:buffer';
 
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
-const RECORD = /^[a-z][a-z0-9_]{0,63}:[a-z][a-z0-9_]{0,79}$/;
+const TABLE = /^[a-z][a-z0-9_]{0,63}$/;
+const BARE_KEY = /^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,255}$/;
+const ANGLE_KEY = /^⟨[^\u0000-\u001f\u007f⟨⟩]{1,320}⟩$/u;
+const BACKTICK_KEY = /^\x60[^\u0000-\u001f\u007f\x60]{1,320}\x60$/;
 const STAMP = /^[a-f0-9]{8}$/;
 const PAGE_SIZE = 100;
 const BATCH_SIZE = 50;
 const MAX_GAPS = 5000;
 const MAX_RELATED = 1000;
 
-function id(value) {
+function id(value, location = 'record') {
   if (typeof value === 'string') return value;
-  if (value?.tb && value?.id !== undefined) return value.tb + ':' + value.id;
-  if (value?.id !== undefined) return id(value.id);
-  return String(value);
+  if (value && typeof value === 'object' && typeof value.tb === 'string' &&
+      value.id !== undefined) {
+    if (typeof value.id === 'string' ||
+        (typeof value.id === 'number' && Number.isSafeInteger(value.id))) {
+      return value.tb + ':' + value.id;
+    }
+    throw new Error('Unsupported record ID at ' + location +
+      ' (table=' + value.tb + ', key_type=' + typeof value.id + ')');
+  }
+  if (value && typeof value === 'object' && value.id !== undefined) {
+    return id(value.id, location + '.id');
+  }
+  throw new Error('Missing or unsupported record ID at ' + location +
+    ' (type=' + (value === null ? 'null' : typeof value) + ')');
 }
-function exact(value, table) {
-  const text = id(value);
-  if (!RECORD.test(text) || (table && !text.startsWith(table + ':'))) {
-    throw new Error('Unexpected scoped record identifier');
+
+/**
+ * A record ID is data, never a raw SQL fragment. Accept canonical simple,
+ * numeric, UUID-like, and Surreal-escaped string keys; SurrealDB parses the
+ * escaped text using type::record in recordLiteral below.
+ */
+export function exactRecordId(value, table = null, location = 'record') {
+  const text = id(value, location);
+  const colon = text.indexOf(':');
+  const actualTable = text.slice(0, colon);
+  const key = text.slice(colon + 1);
+  if (colon < 1 || !TABLE.test(actualTable)) {
+    throw new Error('Invalid record ID at ' + location + ' (table shape)');
+  }
+  if (table && actualTable !== table) {
+    throw new Error('Wrong record table at ' + location +
+      ' (expected=' + table + ', actual=' + actualTable + ')');
+  }
+  if (!(BARE_KEY.test(key) || ANGLE_KEY.test(key) || BACKTICK_KEY.test(key))) {
+    throw new Error('Unsupported record key at ' + location +
+      ' (table=' + actualTable + ', key_length=' + key.length + ')');
   }
   return text;
+}
+const exact = exactRecordId;
+function recordLiteral(value, table = null, location = 'record') {
+  return 'type::record(' + JSON.stringify(exact(value, table, location)) + ')';
+}
+function recordList(values, table = null, location = 'records') {
+  return values.map((value, index) => recordLiteral(value, table,
+    location + '[' + index + ']')).join(',');
 }
 function configFor(raw) {
   if (!ID.test(raw?.applicationId ?? '') || !ID.test(raw?.scopeId ?? '')) {
@@ -47,9 +86,13 @@ async function sql(config, statements) {
   });
   if (!response.ok) throw new Error('SurrealDB occurrence read HTTP ' + response.status);
   const result = await response.json();
-  if (!Array.isArray(result) || result.length !== statements.length ||
-      result.some((row) => row.status !== 'OK')) {
-    throw new Error('SurrealDB rejected scoped occurrence read');
+  if (!Array.isArray(result) || result.length !== statements.length) {
+    throw new Error('SurrealDB returned an unexpected occurrence result shape');
+  }
+  const failed = result.findIndex((row) => row.status !== 'OK');
+  if (failed !== -1) {
+    throw new Error('SurrealDB rejected scoped occurrence read at statement ' +
+      (failed + 1) + ' (status=' + String(result[failed]?.status) + ')');
   }
   return result.map((row) => row.result);
 }
@@ -87,7 +130,7 @@ async function gapIds(config) {
     }
     for (const gap of page.gaps ?? []) {
       if (gap.gap !== 'unclassified occurrence') throw new Error('Unexpected occurrence gap kind');
-      const record = exact(gap.id);
+      const record = exact(gap.id, null, 'gaps[' + found.length + '].id');
       if (!record.startsWith('ui_observation:') &&
           !record.startsWith('interaction_occurrence:')) {
         throw new Error('Unexpected occurrence gap record');
@@ -112,7 +155,7 @@ async function gapIds(config) {
 function byField(records, field) {
   const grouped = new Map();
   for (const row of records) {
-    const key = exact(row[field]);
+    const key = exact(row[field], null, 'relation.' + field);
     if (!grouped.has(key)) grouped.set(key, []);
     grouped.get(key).push(row);
   }
@@ -131,27 +174,27 @@ export function classifyOccurrence(record, facts) {
   const captures = facts.captures.get(record) ?? [];
   const edges = facts.edges.get(record) ?? [];
   const eligible = edges.filter((edge) => {
-    const target = exact(edge.out);
+    const target = exact(edge.out, null, 'instance_of.out');
     if (kind === 'network') return target.startsWith('operation:') || target.startsWith('event:');
     return target.startsWith('component:') ||
       (target.startsWith('ui_state:') &&
        facts.states.has(target) &&
-       id(facts.states.get(target).parent).startsWith('screen:'));
+       exact(facts.states.get(target).parent, null, 'ui_state.parent').startsWith('screen:'));
   });
   const claimIds = unique(eligible.flatMap((edge) =>
-    (facts.coverage.get(exact(edge.id, 'instance_of')) ?? []).map((cover) => exact(cover.in, 'claim'))));
+    (facts.coverage.get(exact(edge.id, 'instance_of', 'instance_of.id')) ?? []).map((cover) => exact(cover.in, 'claim', 'covers.in'))));
   const claims = claimIds.map((claimId) => facts.claims.get(claimId)).filter(Boolean);
   const accepted = claims.filter((claim) => ['active', 'disputed'].includes(claim.standing));
   const candidates = claims.filter((claim) => claim.standing === 'candidate');
-  const candidateIds = unique(candidates.map((claim) => exact(claim.id, 'claim')));
+  const candidateIds = unique(candidates.map((claim) => exact(claim.id, 'claim', 'claim.id')));
   const direct = candidateIds.filter((claimId) =>
-    (facts.support.get(claimId) ?? []).some((support) => id(support.out) === record));
+    (facts.support.get(claimId) ?? []).some((support) => exact(support.out, null, 'supported_by.out') === record));
   const base = { record, kind, captureCount: captures.length,
     classificationCount: edges.length, eligibleClassificationCount: eligible.length,
-    candidateClaimIds: candidateIds, acceptedClaimIds: unique(accepted.map((c) => exact(c.id, 'claim'))) };
+    candidateClaimIds: candidateIds, acceptedClaimIds: unique(accepted.map((c) => exact(c.id, 'claim', 'claim.id'))) };
   if (!captures.length) return { ...base, reasonCode: 'capture_missing',
     reason: 'No captured artifact references this occurrence; first recover its source evidence.' };
-  if (eligible.some((edge) => !(facts.coverage.get(exact(edge.id, 'instance_of')) ?? []).length)) {
+  if (eligible.some((edge) => !(facts.coverage.get(exact(edge.id, 'instance_of', 'instance_of.id')) ?? []).length)) {
     return { ...base, reasonCode: 'uncovered_link_inconsistent',
       reason: 'An eligible import link has no covering claim but the scoped gap still exists; reconcile the view or context.' };
   }
@@ -186,44 +229,80 @@ export function classifyOccurrence(record, facts) {
 }
 
 async function factBatch(config, ids) {
-  const list = ids.join(',');
+  const list = recordList(ids, null, 'occurrence_ids');
   const application = 'application:' + config.applicationId;
   const [ui, network, links, captures] = await sql(config, [
-    'SELECT id, application FROM ui_observation WHERE id IN [' + list + '] LIMIT ' + (ids.length + 1),
-    'SELECT id, application, kind, origin, endpoint FROM interaction_occurrence WHERE id IN [' + list + '] LIMIT ' + (ids.length + 1),
-    'SELECT id, in, out FROM instance_of WHERE in IN [' + list + '] LIMIT ' + (MAX_RELATED + 1),
-    'SELECT in, out FROM captured_in WHERE in IN [' + list + '] LIMIT ' + (MAX_RELATED + 1),
+    'SELECT <string> id AS id, <string> application AS application FROM ui_observation WHERE id IN [' + list + '] LIMIT ' + (ids.length + 1),
+    'SELECT <string> id AS id, <string> application AS application, kind, origin, endpoint FROM interaction_occurrence WHERE id IN [' + list + '] LIMIT ' + (ids.length + 1),
+    'SELECT <string> id AS id, <string> in AS in, <string> out AS out FROM instance_of WHERE in IN [' + list + '] LIMIT ' + (MAX_RELATED + 1),
+    'SELECT <string> in AS in, <string> out AS out FROM captured_in WHERE in IN [' + list + '] LIMIT ' + (MAX_RELATED + 1),
   ]);
   const occurrenceRows = [...rows(ui), ...rows(network)];
   for (const item of occurrenceRows) {
-    if (exact(item.application, 'application') !== application ||
-        !ids.includes(exact(item.id))) throw new Error('Occurrence escaped its application');
+    if (exact(item.application, 'application', 'occurrence.application') !== application ||
+        !ids.includes(exact(item.id, null, 'occurrence.id'))) throw new Error('Occurrence escaped its application');
   }
   const edges = rows(links), captured = rows(captures);
-  const targets = unique(edges.map((edge) => exact(edge.out)));
+  for (const [index, edge] of edges.entries()) {
+    if (!ids.includes(exact(edge.in, null, 'instance_of[' + index + '].in'))) {
+      throw new Error('Classification relation escaped the scoped occurrence batch');
+    }
+  }
+  for (const [index, capture] of captured.entries()) {
+    if (!ids.includes(exact(capture.in, null, 'captured_in[' + index + '].in'))) {
+      throw new Error('Capture relation escaped the scoped occurrence batch');
+    }
+  }
+  for (const [index, item] of rows(network).entries()) {
+    if (item.kind !== 'network') {
+      throw new Error('Network gap resolved to a non-network interaction at interaction_occurrence[' + index + ']');
+    }
+  }
+  const targets = unique(edges.map((edge) => exact(edge.out, null, 'instance_of.out')));
   const stateIds = targets.filter((target) => target.startsWith('ui_state:'));
-  const edgeIds = edges.map((edge) => exact(edge.id, 'instance_of'));
+  const edgeIds = edges.map((edge) => exact(edge.id, 'instance_of', 'instance_of.id'));
   const [states, covers] = await sql(config, [
-    stateIds.length ? 'SELECT id, parent FROM ui_state WHERE id IN [' + stateIds.join(',') +
+    stateIds.length ? 'SELECT <string> id AS id, <string> parent AS parent FROM ui_state WHERE id IN [' + recordList(stateIds, 'ui_state', 'state_ids') +
       '] LIMIT ' + (stateIds.length + 1) : 'RETURN []',
-    edgeIds.length ? 'SELECT in, out FROM covers WHERE out IN [' + edgeIds.join(',') +
+    edgeIds.length ? 'SELECT <string> in AS in, <string> out AS out FROM covers WHERE out IN [' + recordList(edgeIds, 'instance_of', 'link_ids') +
       '] LIMIT ' + (MAX_RELATED + 1) : 'RETURN []',
   ]);
   const coverage = rows(covers);
-  const claimIds = unique(coverage.map((cover) => exact(cover.in, 'claim')));
+  for (const [index, cover] of coverage.entries()) {
+    if (!edgeIds.includes(exact(cover.out, 'instance_of', 'covers[' + index + '].out'))) {
+      throw new Error('Cover relation escaped the scoped classification batch');
+    }
+  }
+  for (const [index, state] of rows(states).entries()) {
+    if (!stateIds.includes(exact(state.id, 'ui_state', 'ui_state[' + index + '].id'))) {
+      throw new Error('State escaped the scoped classification batch');
+    }
+  }
+  const claimIds = unique(coverage.map((cover) => exact(cover.in, 'claim', 'covers.in')));
   const [claims, support] = await sql(config, [
-    claimIds.length ? 'SELECT id, standing, basis, source FROM claim WHERE id IN [' +
-      claimIds.join(',') + '] LIMIT ' + (claimIds.length + 1) : 'RETURN []',
-    claimIds.length ? 'SELECT in, out FROM supported_by WHERE in IN [' +
-      claimIds.join(',') + '] LIMIT ' + (MAX_RELATED + 1) : 'RETURN []',
+    claimIds.length ? 'SELECT <string> id AS id, <string> application AS application, standing, basis, source FROM claim WHERE id IN [' +
+      recordList(claimIds, 'claim', 'claim_ids') + '] LIMIT ' + (claimIds.length + 1) : 'RETURN []',
+    claimIds.length ? 'SELECT <string> in AS in, <string> out AS out FROM supported_by WHERE in IN [' +
+      recordList(claimIds, 'claim', 'claim_ids') + '] LIMIT ' + (MAX_RELATED + 1) : 'RETURN []',
   ]);
+  for (const [index, claim] of rows(claims).entries()) {
+    if (!claimIds.includes(exact(claim.id, 'claim', 'claim[' + index + '].id')) ||
+        exact(claim.application, 'application', 'claim[' + index + '].application') !== application) {
+      throw new Error('Claim escaped the scoped application');
+    }
+  }
+  for (const [index, evidence] of rows(support).entries()) {
+    if (!claimIds.includes(exact(evidence.in, 'claim', 'supported_by[' + index + '].in'))) {
+      throw new Error('Support relation escaped the scoped claim batch');
+    }
+  }
   return {
-    occurrences: new Map(occurrenceRows.map((row) => [exact(row.id), row])),
+    occurrences: new Map(occurrenceRows.map((row) => [exact(row.id, null, 'occurrence.id'), row])),
     captures: byField(captured, 'in'),
     edges: byField(edges, 'in'),
-    states: new Map(rows(states).map((row) => [exact(row.id, 'ui_state'), row])),
+    states: new Map(rows(states).map((row) => [exact(row.id, 'ui_state', 'ui_state.id'), row])),
     coverage: byField(coverage, 'out'),
-    claims: new Map(rows(claims).map((row) => [exact(row.id, 'claim'), row])),
+    claims: new Map(rows(claims).map((row) => [exact(row.id, 'claim', 'claim.id'), row])),
     support: byField(rows(support), 'in'),
   };
 }
