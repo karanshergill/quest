@@ -24,6 +24,7 @@ import { createFeatureProposalExtension } from "./mapper-feature.mjs";
 import { createTransitionExtension } from "./mapper-transition.mjs";
 import { createCaseProgressExtension } from "./mapper-case.mjs";
 import { createCaseContractProposalExtension } from "./case-contract.mjs";
+import { deriveCaseFollowups } from "./case-followups.mjs";
 import { createGoalInventoryExtension, readScopeInventory,
   readPendingIdleProofs } from "./scope-inventory.mjs";
 import { createGoalStatePageExtension, readRecordedStatePage, readRecordedState } from "./state-page.mjs";
@@ -127,7 +128,13 @@ point, choose candidateClaimIds from the inspected scope for independent
 review, up to the review budget. A separate browser-free review sweep can include
 direct observed candidates not yet linked to a coverage case. After each review, inspect the scope again. A failed
 or inconclusive review remains candidate; do not retry it in this goal. Report
-accepted and remaining candidates.`;
+accepted and remaining candidates.
+When observed_unmapped cases remain, call inspect_case_followups once for each
+domain. This exact read-only queue distinguishes proposals, independent claim and
+contract reviews, split review, evidence repair, and prior decisions. A damaged
+capture, missing safe quote, or negative review is not fixed by sending the same
+case ID to a mapper for an appended capture. Report it as a verified successor or
+reviewed revision need while retaining the original decision and evidence.`;
 
 export const CONTROL_FOCUS_INSTRUCTIONS = `This goal follows a mapping round with
 no new recorded UI action evidence while verified control leads remain. After
@@ -369,6 +376,23 @@ export function validateGoal(goal, browser, surreal = {}, runId) {
   const goalId = runId ?? `quest_${randomUUID().replaceAll('-', '').slice(0, 24)}`;
   if (!/^[a-z0-9][a-z0-9._-]{0,49}$/.test(goalId)) throw new Error('runId is invalid or too long');
   return { id: goalId, domains, origins, scope, context };
+}
+
+/** Exact scoped case routing is read-only and never changes review eligibility. */
+export function createGoalCaseFollowupExtension(goal, reader) {
+  if (!goal?.domains || typeof reader !== "function") {
+    throw new Error("Scoped case follow-up reader is required");
+  }
+  const inspect = defineTool({
+    name: "inspect_case_followups", replay: "safe",
+    description: "Read exact case proposal/review blockers and bounded route hints; no write or acceptance.",
+    parameters: obj({ domain: str({ minLength: 1 }) }),
+    execute: async ({ domain }) => {
+      if (!goal.domains.includes(domain)) throw new Error("Domain is outside the declared goal");
+      return { output: [{ type: "text", text: JSON.stringify(await reader(domain)) }] };
+    },
+  });
+  return defineExtension({ name: "quest-case-followups", tools: [inspect] });
 }
 
 /** Root's only write-capable path is task-owned delegation to a child mapper. */
@@ -918,6 +942,24 @@ export async function runMappingGoal(config, {
       applicationId: resolved.applicationId, contextId: resolved.contextId,
       scopeId: resolved.scopeId, allowedOrigin: domainOrigin(domain), evidenceRoot });
   };
+  let caseQueueModules;
+  const caseFollowupReader = async (domain) => {
+    if (!scoped.domains.includes(domain)) throw new Error("Domain is outside the exact goal");
+    const resolved = await resolve(domain);
+    const inventory = await inventoryReader(domain);
+    if (inventory.bootstrapNeeded) return { domain, bootstrapNeeded: true,
+      observedUnmapped: 0, scannedComplete: true, routes: {} };
+    caseQueueModules ??= Promise.all([
+      import("./case-proposal-only.mjs"), import("./case-review-only.mjs"),
+    ]);
+    const [{ readCaseProposalQueue }, { readCaseContractQueue }] = await caseQueueModules;
+    const queueConfig = { ...config.surreal, evidenceRoot };
+    const [proposal, review] = await Promise.all([
+      readCaseProposalQueue(queueConfig, domain, resolved),
+      readCaseContractQueue(queueConfig, domain, resolved),
+    ]);
+    return deriveCaseFollowups(domain, inventory, proposal, review);
+  };
   const scopeForDomain = async (domain) => `mapping_scope:${(await resolve(domain)).scopeId}`;
   const buildMapper = async (job) => {
     const resolved = await resolve(job.domain);
@@ -1017,6 +1059,8 @@ export async function runMappingGoal(config, {
   if (caidoDynamic) registry.install(caidoDynamic);
   registry.install(inspection);
   registry.install(stateInspection);
+  const caseFollowups = createGoalCaseFollowupExtension(goal, caseFollowupReader);
+  registry.install(caseFollowups);
   const storageFile = config.storageFile
     ?? path.join(homedir(), '.local', 'share', 'quest-harness', 'goal-agent.sqlite');
   if (!storage) await mkdir(path.dirname(storageFile), { recursive: true });
@@ -1070,7 +1114,7 @@ export async function runMappingGoal(config, {
       caidoModel: mapperModel, caidoMaxTurns: config.caidoMaxTurns ?? 4,
     }) : null;
     if (proxyCoordinator) registry.install(proxyCoordinator);
-    const rootExtensions = [inspection, stateInspection, coordinator,
+    const rootExtensions = [inspection, stateInspection, caseFollowups, coordinator,
       ...(idleCoordinator ? [idleCoordinator] : []),
       controlCoordinator, reviewerCoordinator,
       ...(proxyCoordinator ? [proxyCoordinator] : [])];
