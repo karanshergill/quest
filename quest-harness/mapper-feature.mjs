@@ -60,6 +60,45 @@ function safeText(value, label, max) {
   return value.trim();
 }
 
+/** Bounded, same-context active presence leads for one observed screen. */
+export async function readFeatureOpportunities(rawConfig, screenKey) {
+  const config = configFor(rawConfig);
+  if (!ID.test(screenKey ?? '')) throw new Error('Exact screenId is required');
+  const app = `application:${config.applicationId}`;
+  const screenId = `screen:${screenKey}`;
+  const [screens, states, edges] = await sql(config, [
+    `SELECT id, application FROM ${screenId}`,
+    `SELECT id FROM ui_state WHERE parent = ${screenId} ORDER BY key LIMIT 101`,
+    `SELECT id, in FROM has_screen WHERE out = ${screenId} LIMIT 101`,
+  ].join(';\n') + ';');
+  if (id(first(screens)?.application) !== app || states.length > 100 || edges.length > 100) {
+    throw new Error('Screen is foreign or feature/state inventory is truncated');
+  }
+  const stateIds = states.map((row) => id(row.id));
+  if (!stateIds.length) return { screenId, activePresence: [], proposedFeatures: edges.map((row) => id(row.in)) };
+  const [covers] = await sql(config,
+    `SELECT in, out FROM covers WHERE out IN [${stateIds.join(',')}] AND in.standing = 'active' LIMIT 501;`);
+  if (covers.length > 500) throw new Error('Active presence inventory is truncated');
+  const claimIds = [...new Set(covers.map((row) => id(row.in)).filter((value) => PRESENCE.test(value)))];
+  if (!claimIds.length) return { screenId, activePresence: [], proposedFeatures: edges.map((row) => id(row.in)) };
+  const [supports] = await sql(config,
+    `SELECT in, out FROM supported_by WHERE in IN [${claimIds.join(',')}] LIMIT 501;`);
+  if (supports.length > 500) throw new Error('Presence support inventory is truncated');
+  const observationIds = [...new Set(supports.map((row) => id(row.out)).filter((value) => OBSERVATION.test(value)))];
+  const [observations] = observationIds.length ? await sql(config,
+    `SELECT id, context FROM ui_observation WHERE id IN [${observationIds.join(',')}] LIMIT 501;`) : [[]];
+  if (observations.length > 500) throw new Error('Presence observation inventory is truncated');
+  const sameContext = new Set(observations.filter((row) =>
+    id(row.context) === `observation_context:${config.contextId}`).map((row) => id(row.id)));
+  const activePresence = covers.flatMap((cover) => supports
+    .filter((support) => id(support.in) === id(cover.in) && sameContext.has(id(support.out)))
+    .map((support) => ({ stateId: id(cover.out), observationId: id(support.out),
+      presenceClaimId: id(cover.in) })));
+  return { screenId, activePresence: activePresence.slice(0, 100),
+    moreActivePresence: activePresence.length > 100,
+    proposedFeatures: edges.map((row) => id(row.in)) };
+}
+
 /** A candidate feature-to-screen statement, anchored to an accepted presence observation. */
 export async function proposeFeatureScreen(rawConfig, args) {
   const config = configFor(rawConfig);
@@ -136,6 +175,11 @@ export async function proposeFeatureScreen(rawConfig, args) {
 export function createFeatureProposalExtension(config) {
   const validated = configFor(config);
   return defineExtension({ name: 'quest-feature-proposal', tools: [
+    defineTool({ name: 'read_feature_opportunities', replay: 'safe',
+      description: 'Read exact same-context active presence claim and observation IDs for one recorded screen, plus existing feature links. These IDs are leads; inspect the verified visible UI before proposing a feature.',
+      parameters: obj({ screenId: str() }),
+      async execute(args) { return readFeatureOpportunities(validated, args.screenId); },
+    }),
     defineTool({ name: 'propose_feature_screen', replay: 'safe',
       description: 'Propose a named feature and its use of a screen from a verified, independently accepted same-context presence observation. The feature and relation remain candidate until a separate reviewer checks the exact visible anchor and purpose. Do not create a feature per screen mechanically.',
       parameters: obj({ featureSlug: str(), name: str(), purpose: str(), visibleQuote: str(),
