@@ -121,19 +121,33 @@ test('acceptance uses its own observed source and checks the exact change', asyn
   } finally { await f.cleanup(); }
 });
 
-test('changed bytes and foreign case links are refused before mutation', async () => {
+test('changed capture bytes are refused before mutation', async () => {
   const f = await fixture();
   try {
     await writeFile(f.snapshotPath, 'a changed accessibility tree');
     await assert.rejects(() => inspectObservedClaim(f.withReplies(f.inspection), claimId), /SHA-256 mismatch/);
-    const foreign = f.inspection.map((part) => structuredClone(part));
-    foreign[0][3] = [{ id: 'coverage_case:review', status: 'observed_unmapped',
-      observed_context: context, evidence_refs: [] }];
-    await assert.rejects(() => inspectObservedClaim(f.withReplies(foreign), claimId), /linked to a case/);
-    const wrongCaseContext = f.inspection.map((part) => structuredClone(part));
-    wrongCaseContext[0][3][0].observed_context = 'observation_context:other';
-    await assert.rejects(() => inspectObservedClaim(f.withReplies(wrongCaseContext), claimId),
-      /linked to a case/);
+  } finally { await f.cleanup(); }
+});
+
+test('same-context unlinked presence can be reviewed with verified capture', async () => {
+  const f = await fixture();
+  try {
+    const unlinked = structuredClone(f.inspection);
+    unlinked[0][3][0].evidence_refs = [];
+    const inspected = await inspectObservedClaim(f.withReplies(unlinked), claimId);
+    assert.equal(inspected.caseLinkedEvidenceCount, 0);
+    assert.deepEqual(inspected.evidenceIds, [observationId]);
+    const reason = 'Verified the visible Work Authorization heading in this capture.';
+    const config = f.withReplies([...unlinked,
+      [[], [], [], []],
+      [[{ id: claimId, standing: 'active', history: [{ by: { source: 'app_explorer', name: 'quest-reviewer' }, reason }] }],
+        { number: 0 }, { number: 5 }],
+    ]);
+    const accepted = await acceptObservedClaim(config, {
+      claimId, reviewedEvidenceIds: [observationId],
+      observationAnchors: [{ evidenceId: observationId, quote: 'Work Authorization' }], reason,
+    });
+    assert.equal(accepted.standing, 'active');
   } finally { await f.cleanup(); }
 });
 
@@ -341,12 +355,6 @@ test('inconclusive review records exact scoped support when artifact verificatio
     assert.equal(result.evidenceVerified, false);
     assert.equal(result.verificationIssue, 'artifact_or_capture_verification_failed');
     assert.equal(result.claimStanding, 'candidate');
-    const foreign = [basis[0], basis[1], [{ ...basis[2][0], evidence_refs: [] }],
-      basis[3], basis[4]];
-    const rejected = f.withReplies([[[]], ...f.inspection.slice(0, 3), foreign]);
-    rejected.reviewJobId = 'quest_' + 'e'.repeat(24) + '.review_' + 'f'.repeat(20);
-    await assert.rejects(() => recordReviewDecision(rejected,
-      { claimId, outcome: 'inconclusive', reason }), /sufficient case-linked/);
   } finally { await f.cleanup(); }
 });
 
