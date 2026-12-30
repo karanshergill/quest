@@ -135,8 +135,8 @@ export function classifyOccurrence(record, facts) {
     if (kind === 'network') return target.startsWith('operation:') || target.startsWith('event:');
     return target.startsWith('component:') ||
       (target.startsWith('ui_state:') &&
-       exact(facts.states.get(target)?.parent ?? '', 'screen') ===
-         id(facts.states.get(target)?.parent));
+       facts.states.has(target) &&
+       id(facts.states.get(target).parent).startsWith('screen:'));
   });
   const claimIds = unique(eligible.flatMap((edge) =>
     (facts.coverage.get(exact(edge.id, 'instance_of')) ?? []).map((cover) => exact(cover.in, 'claim'))));
