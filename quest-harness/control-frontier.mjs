@@ -268,7 +268,12 @@ export async function deriveControlFrontier({ origin, evidenceRoot, observations
     }));
     return {
       key: route.key, observationIds: route.observationIds.sort(),
-      controls, controlCount: allControls.length, controlsFingerprint,
+      controls, controlCount: allControls.length,
+      attemptedControlCount: allControls.filter((item) =>
+        !item.disabled && (item.attemptedReceiptEvidenceIds?.length ?? 0) > 0).length,
+      unattemptedControlCount: allControls.filter((item) =>
+        !item.disabled && !(item.attemptedReceiptEvidenceIds?.length ?? 0)).length,
+      controlsFingerprint,
       attributedAttemptCount: route.attributedAttemptCount,
       unattributedAttemptCount: route.unattributedAttemptCount,
       unattributedInteractionEvidenceIds: route.unattributedInteractionEvidenceIds.sort(),
