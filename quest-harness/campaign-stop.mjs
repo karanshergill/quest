@@ -28,6 +28,7 @@ export function assessCampaignStop(inventories) {
       unsettledStateGaps: gapCount(inventory, 'unsettled state'),
       unclassifiedOccurrenceGaps: gapCount(inventory, 'unclassified occurrence'),
       untriedControlGaps: gapCount(inventory, 'untried controls'),
+      pendingIdleConfirmations: count(inventory.pendingIdleProofs?.count),
     };
     const mapperLeadCount = Object.values(leadCounts).reduce((sum, n) => sum + n, 0);
     const review = {
@@ -55,6 +56,9 @@ export function assessCampaignStop(inventories) {
       controlVerificationFailed: count(controls.failures?.count) > 0,
       controlSourceUnavailable: !['verified_leads', 'empty'].includes(controls.status),
       capturesNotParsed: count(controls.unparsedCaptureCount) > 0,
+      pendingProofScanIncomplete: inventory.pendingIdleProofs?.scannedComplete === false,
+      pendingProofVerificationFailed:
+        count(inventory.pendingIdleProofs?.verificationFailures?.count) > 0,
     };
     const incomplete = Object.values(incompleteSources).some(Boolean);
     const integrityProblems = count(inventory.checkMap?.number);
