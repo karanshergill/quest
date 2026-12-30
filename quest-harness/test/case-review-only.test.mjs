@@ -4,7 +4,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { obj, str } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool, MemoryStorage } from '@earendil-works/pi-durable';
-import { runCaseReviewGoal } from '../case-review-only.mjs';
+import { readCaseContractQueue, runCaseReviewGoal } from '../case-review-only.mjs';
 import { createPresenceCaseReviewExtension } from '../case-reconcile.mjs';
 
 test('domain-only Pi root delegates a bounded independent case reviewer without a browser', async () => {
@@ -88,3 +88,29 @@ test('case reviewer extension cannot inspect or reconcile outside delegated case
   await assert.rejects(reconcile.execute({ caseSourceId: 'other.case' }),
     /outside the independent review delegation/);
 });
+
+test('contract review queue preserves a finite blocker for each unresolved case', async () => {
+  const rows = [
+    { id: 'coverage_case:one', source_id: 'fixture.one', status: 'observed_unmapped' },
+    { id: 'coverage_case:two', source_id: 'fixture.two', status: 'observed_unmapped' },
+  ];
+  const queue = await readCaseContractQueue({
+    url: 'http://127.0.0.1:8000', namespace: 'quest', database: 'fixture',
+    username: 'root', password: 'fixture', fetchImpl: async () => ({
+      ok: true, json: async () => [{ status: 'OK', result: rows }] }),
+  }, 'fixture.example', { applicationId: 'fixture', contextId: 'fixture',
+    scopeId: 'fixture' }, { inspectCase: async (_config, sourceId) => {
+    if (sourceId === 'fixture.two') throw new Error('private inspection detail');
+    return { eligible: false, blockers: ['claim_has_unresolved_review_decision:secret'] };
+  } });
+  assert.deepEqual(queue.blockedCases, [
+    { caseSourceId: 'fixture.one', caseId: 'coverage_case:one',
+      blockers: ['claim_has_unresolved_review_decision'] },
+    { caseSourceId: 'fixture.two', caseId: 'coverage_case:two',
+      blockers: ['input_inspection_failed'] },
+  ]);
+  assert.equal(queue.inspectionFailures, 1);
+  assert.equal(queue.scannedComplete, false);
+  assert.equal(JSON.stringify(queue).includes('private inspection detail'), false);
+});
+
