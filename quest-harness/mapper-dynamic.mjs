@@ -30,7 +30,15 @@ export function createDynamicMapperExtension({ templateExtensions, buildExtensio
   }
   const templates = toolsFrom(templateExtensions);
   const instances = new Map();
+  let closePromise;
+  async function closeExtensions(extensions) {
+    const closers = [...new Set(extensions)].filter((item) => typeof item?.close === 'function');
+    const outcomes = await Promise.allSettled(closers.map((item) => item.close()));
+    const errors = outcomes.filter((item) => item.status === 'rejected').map((item) => item.reason);
+    if (errors.length) throw new AggregateError(errors, 'Dynamic extension cleanup failed');
+  }
   async function toolFor(name, api, context) {
+    if (closePromise) throw new Error('Mapper extensions are closed');
     const state = await api.snapshot(jobDoc, api.conversationId, context);
     const job = state?.job;
     if (!job?.jobId || !job?.target || !Array.isArray(job.caseIds)) {
@@ -39,11 +47,17 @@ export function createDynamicMapperExtension({ templateExtensions, buildExtensio
     let pending = instances.get(api.conversationId);
     if (!pending) {
       pending = (async () => {
-        const bound = { jobId: job.jobId, tools: toolsFrom(await buildExtensions(job)) };
-        for (const templateName of templates.keys()) {
-          if (!bound.tools.has(templateName)) throw new Error(`Mapper child is missing ${templateName}`);
+        const extensions = await buildExtensions(job);
+        try {
+          const bound = { jobId: job.jobId, extensions, tools: toolsFrom(extensions) };
+          for (const templateName of templates.keys()) {
+            if (!bound.tools.has(templateName)) throw new Error(`Mapper child is missing ${templateName}`);
+          }
+          return bound;
+        } catch (error) {
+          await closeExtensions(extensions).catch(() => {});
+          throw error;
         }
-        return bound;
       })();
       instances.set(api.conversationId, pending);
     }
@@ -55,7 +69,7 @@ export function createDynamicMapperExtension({ templateExtensions, buildExtensio
     if (!tool) throw new Error(`Mapper tool ${name} was not bound`);
     return tool;
   }
-  return defineExtension({
+  const extension = defineExtension({
     name: extensionName,
     tools: [...templates.values()].map((template) => defineTool({
       ...template,
@@ -63,4 +77,17 @@ export function createDynamicMapperExtension({ templateExtensions, buildExtensio
         (await toolFor(template.name, api, context)).execute(args, api, context),
     })),
   });
+  Object.defineProperty(extension, 'close', { value: () => {
+    if (!closePromise) closePromise = (async () => {
+      const bound = await Promise.allSettled([...instances.values()]);
+      instances.clear();
+      await closeExtensions([
+        ...templateExtensions,
+        ...bound.filter((item) => item.status === 'fulfilled')
+          .flatMap((item) => item.value.extensions),
+      ]);
+    })();
+    return closePromise;
+  } });
+  return extension;
 }
