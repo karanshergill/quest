@@ -159,7 +159,7 @@ test('graph table discloses how many evidence relations are omitted from the hum
 test('report retains every scoped gap and stage blocker beyond the old preview', () => {
   const handoff = fixture();
   const items = Array.from({ length: 203 }, (_, index) => ({
-    key: 'gap_' + index, kind: 'unclassified_occurrence',
+    key: 'gap_' + index, kind: 'unclassified occurrence',
     id: 'interaction_occurrence:receipt_' + index,
     wouldCloseIt: 'A supported observed action classification',
     disposition: 'needs_review', reasonCode: 'review_pending',
@@ -167,7 +167,7 @@ test('report retains every scoped gap and stage blocker beyond the old preview',
   }));
   handoff.inventory.gaps.number = items.length;
   handoff.inventory.gapDiagnostics = { number: items.length,
-    byKind: [{ kind: 'unclassified_occurrence', count: items.length }],
+    byKind: [{ kind: 'unclassified occurrence', count: items.length }],
     items, scannedComplete: true, pagesRead: 3, snapshotChanged: false };
   handoff.inventory.caseDiagnostics = {
     proposal: { scannedComplete: true, inspectionFailures: 0, eligible: [],
