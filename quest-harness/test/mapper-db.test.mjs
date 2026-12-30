@@ -256,7 +256,7 @@ test("idle confirmation rejects candidate classifications, then persists only ve
   const before = await capture(beforeSourceId, new Date(startTime - 1000).toISOString());
   const after = await capture(afterSourceId, new Date(endTime).toISOString());
   await writeFile(path.join(proofDir, idleId + ".idle-start.png"), image);
-  const proof = { idleId, beforeSourceId, afterSourceId, url,
+  const proof = { sourceJobId, idleId, beforeSourceId, afterSourceId, url,
     startedAt: new Date(startTime).toISOString(), afterCapturedAt: after.manifest.capturedAt,
     unchangedForMs: 5300, requestOpen: false, domMutations: 0, userEvents: 0,
     beforeSnapshotSha256: sha(snapshot), afterSnapshotSha256: sha(snapshot),
