@@ -118,7 +118,7 @@ function guide(handoff, manifest) {
     'The index, human report, graph relations, case statuses, claim standing, review decisions, open gaps, bounded full control index, and exact capture files are inside this bundle.',
     'Use `node handoff-bundle.mjs verify --bundle /private/review.bundle.gz` on a machine with this repository. It needs no browser or database.',
     'Use `node handoff-bundle.mjs report --bundle /private/review.bundle.gz` for the redacted map.',
-    'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id RECORD:ID` to follow a case, claim, observation, or interaction to exact capture IDs. Gap diagnostics include record IDs that can be traced this way.',
+    'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id RECORD:ID` to follow a case, claim, observation, or interaction to exact capture IDs. If a diagnostic ID has no exported record, trace gives its gap reason and explicitly reports that no capture is available in this handoff.',
     'Use `node handoff-bundle.mjs controls --bundle /private/review.bundle.gz` for every indexed control, attempted receipt IDs and explicit omissions. The JSON has no control labels.',
     'Use `node handoff-bundle.mjs graph --bundle /private/review.bundle.gz` for every evidence-reached graph relation and exact count.',
     'Use `node handoff-bundle.mjs extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture` to inspect one raw file.',
@@ -408,10 +408,16 @@ export function traceBundleRecord(review, recordId) {
   const claim = (data.claims ?? []).find((item) => item.id === recordId);
   const observationItem = (data.observations ?? []).find((item) => item.id === recordId);
   const interactionItem = (data.interactions ?? []).find((item) => item.id === recordId);
-  if ([caseItem, claim, observationItem, interactionItem].filter(Boolean).length !== 1) {
+  const relatedGaps = (data.inventory?.gapDiagnostics?.items ?? [])
+    .filter((item) => item.id === recordId)
+    .map((item) => ({ key: item.key, kind: item.kind, disposition: item.disposition,
+      reasonCode: item.reasonCode, reason: item.reason, wouldCloseIt: item.wouldCloseIt }));
+  const matches = [caseItem, claim, observationItem, interactionItem].filter(Boolean).length;
+  if (matches > 1 || (matches === 0 && relatedGaps.length === 0)) {
     fail('Unknown or ambiguous case/claim/evidence ID');
   }
-  const evidenceRefs = caseItem?.evidenceRefs ?? claim?.evidenceRefs ?? [recordId];
+  const gapOnly = matches === 0;
+  const evidenceRefs = caseItem?.evidenceRefs ?? claim?.evidenceRefs ?? (gapOnly ? [] : [recordId]);
   const captureRefs = (id) => (data.captures ?? []).filter((edge) => edge.in === id).map((edge) => {
     const artifact = (data.artifacts ?? []).find((item) => item.id === edge.out);
     return { position: edge.position, artifactId: edge.out,
@@ -461,15 +467,14 @@ export function traceBundleRecord(review, recordId) {
   const linkedCases = observationItem || interactionItem ? (data.inventory?.cases ?? [])
     .filter((item) => item.evidenceRefs?.includes(recordId))
     .map((item) => ({ id: item.id, sourceId: item.sourceId, status: item.status })) : [];
-  const relatedGaps = (data.inventory?.gapDiagnostics?.items ?? [])
-    .filter((item) => item.id === recordId)
-    .map((item) => ({ key: item.key, kind: item.kind, disposition: item.disposition,
-      reasonCode: item.reasonCode, reason: item.reason, wouldCloseIt: item.wouldCloseIt }));
   return { domain: data.domain, scope: data.scope, id: recordId,
-    kind: caseItem ? 'case' : claim ? 'claim' : observationItem ? 'observation' : 'interaction',
-    status: caseItem?.status ?? claim?.standing ?? 'recorded',
+    kind: gapOnly ? 'gap_subject' : caseItem ? 'case' : claim ? 'claim' :
+      observationItem ? 'observation' : 'interaction',
+    status: gapOnly ? 'unresolved' : caseItem?.status ?? claim?.standing ?? 'recorded',
     evidence, timeline, timelineBasis: 'recorded timestamps; before/after IDs are authoritative; effects are not inferred',
     linkedClaims, linkedCases, relatedGaps, covers: claim?.covers ?? [],
+    underlyingRecord: gapOnly ? { status: 'not_exported', captureStatus: 'unavailable',
+      explanation: 'The diagnostic names this ID, but no matching case, claim, observation, or interaction record or capture is present in this verified handoff. It may exist outside this export.' } : null,
     blockerCertificate: caseItem ? caseBlockerCertificate(data, caseItem) : null,
     caseSummary: caseItem ? { sourceId: caseItem.sourceId, area: caseItem.area,
       context: caseItem.context,
