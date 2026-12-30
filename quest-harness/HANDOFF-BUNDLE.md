@@ -27,8 +27,9 @@ node handoff-bundle.mjs report --bundle /private/review.bundle.gz
 ```
 
 For an offline reviewer, list case and claim IDs, then trace one ID through
-its evidence and exact capture artifact IDs. The trace omits labels and raw
-page text, and includes before and after captures for an interaction:
+its evidence and exact capture artifact IDs. The trace includes the case's
+recorded reason, which may contain private context, plus before and after
+capture references for an interaction:
 
 ```sh
 node handoff-bundle.mjs index --bundle /private/review.bundle.gz
