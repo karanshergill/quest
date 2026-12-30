@@ -18,7 +18,7 @@ Add the following private operator settings on the VPS (never commit them):
 }
 ```
 
-When configured, the Pi coordinator can spawn a bounded proxy collection child after the\ndomain scope is materialized. A missing project, service, SDK, or authentication\nreturns an unavailable status for that optional phase. A mapper run remains\npossible without proxy captures. The child never creates UI claims.\n\nInstall the official SDK in the VPS harness environment, then use a dry run:
+When configured, the Pi coordinator can spawn a bounded proxy collection child after the\ndomain scope is materialized. A missing project, service, SDK, or authentication\nreturns an unavailable status for that optional phase. A mapper run remains\npossible without proxy captures. The child never creates UI claims.\n\nInstall the official SDK in the VPS harness environment. First run the redacted, read-only availability check; it never imports metadata or reads raw traffic. It reports whether the operator setting is missing, the local project cannot be verified, the request list is unavailable, the scoped history is empty, or eligible metadata exists. It does not print PATs, project IDs, URLs, headers, or request bytes. The SDK may maintain a private local auth cache.\n\nThen use a dry run:
 
 ```sh
 npm install --no-save @caido/sdk-client@0.6.0 @urql/core
