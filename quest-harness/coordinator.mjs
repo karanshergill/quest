@@ -53,8 +53,10 @@ actionless transition. An occurrence needs a certain reviewed semantic instance
 link, never a candidate-only relation. For an unsettled state, delegate a
 focused mapper slice: it can record presence on both captures and call
 verify_idle_page for a bounded five-second no-action proof. Independently
-review both presence claims, then delegate a follow-up mapper slice to call
-confirm_map_idle with the verified receipt. Candidate claims do not authorize
+review both presence claims, then call delegate_idle_confirmation with the
+exact proof package reported by the
+source child. Its browser-free child calls confirm_map_idle after checking
+both claims are active. Candidate claims do not authorize
 at_rest. If moreStates is true, call
 inspect_state_page for that domain with pageToken=start and follow each nextCursor
 to inspect all recorded route and tab keys in the frozen snapshot. Newer captures
@@ -141,6 +143,16 @@ not attributed to the signed-in browser, and transport metadata does not prove
 UI behavior, permission, persistence, or business outcome. Do not browse,
 replay, send requests, or claim application completeness.`;
 
+export const IDLE_CONFIRM_INSTRUCTIONS = `You are a browser-free Quest idle-proof confirmation child.
+You receive one immutable idleConfirmation package for one exact domain and scope.
+Call confirm_map_idle once with its sourceJobId, idleId, beforeSourceId,
+afterSourceId, stateId, idleProofPath and idleProofSha256. The database tool
+verifies the original job's capture manifests, proof digest, same scoped
+context, timed no-action stability, and independently active presence claims.
+If any check fails, report the exact finite error code without trying other
+records. Do not browse, author another map statement, or infer a durable
+business outcome. Report IDs and proof digest, without personal values.`;
+
 export const CaidoJobDoc = defineDoc({
   kind: 'quest.caido-job', version: 1, scope: 'conversation', history: 'latest',
   fork: 'initial', checkpointWhen: () => false,
@@ -192,6 +204,18 @@ capture an after observation, record both, and use record_map_ui_transition with
 verified receipt. The database tools check evidence bytes and mapping gaps. Never claim
 a workflow transition from presence alone, or a durable outcome or at_rest from a single
 capture. Do not invent unseen routes, roles, or populated states.
+For a focused unsettled state, record presence from a before capture, then use
+verify_idle_page to obtain a timed five-second no-action proof and an after
+capture. Record presence for that after capture using the same screen and
+state definition. Report sourceJobId (this jobId), idleId, beforeSourceId,
+afterSourceId, stateId, idleProofPath, idleProofSha256, and both returned
+presence claim IDs so the root can schedule independent review and later
+browser-free confirmation. If proof or a matching capture is unavailable,
+report that specific blocker; never set at_rest from candidate claims.
+Link both observations to a scoped case through case progress where their
+evidence fits, so the independent reviewer can inspect both case-linked
+claims. If a case cannot represent them without broadening its assertion,
+report the review-linkage blocker and keep the state gap open.
 For each delegated unvisited case or case registered from this discovery job's verified
 capture, call record_map_case_progress with its source ID and this job's recorded UI
 observation and interaction IDs. A discovery slice has an empty delegated queue; only
@@ -405,6 +429,87 @@ export function createGoalCoordinatorExtension({
     },
   });
   return defineExtension({ name: 'quest-goal-coordinator', tools: [delegate] });
+}
+
+/** Root delegates a proof from a prior mapper job to a browser-free DB child. */
+export function createGoalIdleConfirmationExtension({
+  goal, inventoryReader, scopeForDomain, idleExtension, model, evidenceRoot,
+  maxConfirmationsPerGoal = 12, maxTurns = 8,
+}) {
+  if (!idleExtension || !model || typeof inventoryReader !== 'function' ||
+      !path.isAbsolute(evidenceRoot ?? '') ||
+      !Number.isInteger(maxConfirmationsPerGoal) || maxConfirmationsPerGoal < 1 ||
+      maxConfirmationsPerGoal > 100) {
+    throw new Error('Scoped idle confirmation child, evidence root and budget are required');
+  }
+  const sourceId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+  const sourceJob = /^[a-z0-9][a-z0-9._-]{0,94}$/;
+  const claimId = /^claim:map_presence_[a-f0-9]{24}$/;
+  const stateId = /^ui_state:[a-z][a-z0-9_]{0,79}$/;
+  const digest = /^[a-f0-9]{64}$/;
+  const delegate = defineTool({
+    name: 'delegate_idle_confirmation',
+    description: 'After independent review accepted both presence claims, deploy one browser-free child to verify an exact prior-job idle proof and confirm its state.',
+    parameters: obj({ sliceId: str(), domain: str(),
+      sourceJobId: str(), idleId: str(), beforeSourceId: str(),
+      afterSourceId: str(), stateId: str(), idleProofPath: str(),
+      idleProofSha256: str(), beforeClaimId: str(), afterClaimId: str() }),
+    replay: 'safe',
+    execute: async (args, api, context) => {
+      const root = path.resolve(evidenceRoot);
+      const proofPath = path.resolve(args.idleProofPath);
+      const proofName = args.idleId + '.idle.json';
+      const priorJobDir = 'job-' +
+        createHash('sha256').update(args.sourceJobId).digest('hex').slice(0, 16);
+      if (!SLICE.test(args.sliceId) || !goal.domains.includes(args.domain) ||
+          !sourceJob.test(args.sourceJobId) || !sourceId.test(args.idleId) ||
+          !sourceId.test(args.beforeSourceId) || !sourceId.test(args.afterSourceId) ||
+          !stateId.test(args.stateId) || !digest.test(args.idleProofSha256) ||
+          !claimId.test(args.beforeClaimId) || !claimId.test(args.afterClaimId) ||
+          args.beforeClaimId === args.afterClaimId ||
+          !path.isAbsolute(args.idleProofPath) ||
+          ![path.join(root, proofName),
+            path.join(root, priorJobDir, proofName)].includes(proofPath)) {
+        throw new Error('Idle confirmation package is malformed or outside the evidence root');
+      }
+      const inventory = await inventoryReader(args.domain);
+      if (inventory.bootstrapNeeded || !inventory.total) {
+        throw new Error('The exact domain scope has no recorded map to confirm');
+      }
+      const scope = scopeForDomain ? await scopeForDomain(args.domain) : goal.scope;
+      if (!scope) throw new Error('The domain has no resolved mapping scope');
+      const key = 'idle:' + args.domain + ':' + args.sourceJobId + ':' + args.idleId;
+      const jobId = goal.id + '.idle_' +
+        createHash('sha256').update(key).digest('hex').slice(0, 20);
+      const idleConfirmation = { sourceJobId: args.sourceJobId, idleId: args.idleId,
+        beforeSourceId: args.beforeSourceId, afterSourceId: args.afterSourceId,
+        stateId: args.stateId, idleProofPath: args.idleProofPath,
+        idleProofSha256: args.idleProofSha256,
+        beforeClaimId: args.beforeClaimId, afterClaimId: args.afterClaimId };
+      const job = { jobId, domain: args.domain, target: 'https://' + args.domain + '/',
+        scope, caseIds: [], mode: 'idle_confirmation', idleConfirmation };
+      await api.commit(async (tx) => {
+        const state = await tx.doc(GoalDispatchDoc, api.conversationId);
+        if (state.runId !== goal.id) { state.runId = goal.id; state.slices = {}; }
+        const previous = state.slices[key];
+        if (previous && previous.taskId !== api.taskId) {
+          throw new Error('Idle proof was already delegated in this goal');
+        }
+        const count = Object.keys(state.slices).filter((item) => item.startsWith('idle:')).length;
+        if (!previous && count >= maxConfirmationsPerGoal) {
+          throw new Error('Idle confirmation budget reached');
+        }
+        state.slices[key] = { taskId: api.taskId, domain: args.domain, jobId,
+          sourceJobId: args.sourceJobId, idleId: args.idleId };
+      }, context);
+      return dispatchMapper(job, api, context, {
+        mapperExtensions: [idleExtension], mapperModel: model,
+        mapperInstructions: IDLE_CONFIRM_INSTRUCTIONS, mapperMaxTurns: maxTurns,
+        durableJob: true, kind: 'idleConfirmation',
+      });
+    },
+  });
+  return defineExtension({ name: 'quest-goal-idle-confirmation', tools: [delegate] });
 }
 
 /** Root reads verified cursor pages and dispatches one bounded page to an isolated mapper. */
@@ -684,7 +789,7 @@ ${JSON.stringify(job)}`;
 export async function runMappingGoal(config, {
   models, storage, resolveScope = resolveDomainScope,
   readInventory = readScopeInventory, mapperExtensionsForJob,
-  reviewerExtensionsForJob, caidoExtensionsForJob,
+  reviewerExtensionsForJob, caidoExtensionsForJob, idleExtensionsForJob,
 } = {}) {
   const context = BACKGROUND_CONTEXT;
   const goalInput = config.goal ?? { domains: config.domains };
@@ -732,6 +837,25 @@ export async function runMappingGoal(config, {
   const dynamic = createDynamicMapperExtension({
     templateExtensions: await buildMapper(templateJob), buildExtensions: buildMapper,
   });
+  const buildIdle = async (job) => {
+    const resolved = await resolve(job.domain);
+    const idleConfig = { ...config.surreal,
+      applicationId: resolved.applicationId, contextId: resolved.contextId,
+      scopeId: resolved.scopeId, jobId: job.jobId, caseIds: [],
+      evidenceRoot, allowedOrigin: domainOrigin(job.domain),
+      requireManifest: Boolean(config.browser.interceptor ??
+        (config.browser.launch || config.browser.cdpUrl ? undefined : {})) };
+    if (idleExtensionsForJob) return idleExtensionsForJob(job, idleConfig);
+    const db = createMapperExtension(idleConfig);
+    const confirm = db.tools.find((item) => item.name === 'confirm_map_idle');
+    return confirm ? [defineExtension({ name: 'quest-idle-db-only',
+      tools: [confirm] })] : [];
+  };
+  const idleTemplate = await buildIdle(templateJob);
+  const idleDynamic = idleTemplate.length ? createDynamicMapperExtension({
+    templateExtensions: idleTemplate, buildExtensions: buildIdle,
+    extensionName: 'quest-idle-confirmation-dynamic',
+  }) : null;
   const buildReviewer = async (job) => {
     const resolved = await resolve(job.domain);
     if (reviewerExtensionsForJob) return reviewerExtensionsForJob(job, resolved);
@@ -771,6 +895,7 @@ export async function runMappingGoal(config, {
   const inspection = createGoalInventoryExtension(scoped.domains, inventoryReader);
   const registry = createRegistry();
   registry.install(dynamic);
+  if (idleDynamic) registry.install(idleDynamic);
   registry.install(reviewerDynamic);
   if (caidoDynamic) registry.install(caidoDynamic);
   registry.install(inspection);
@@ -802,12 +927,19 @@ export async function runMappingGoal(config, {
       maxCasesPerSlice: config.maxCasesPerSlice ?? 4,
       maxFocusStatesPerSlice: config.maxFocusStatesPerSlice ?? 3,
     });
+    const idleCoordinator = idleDynamic ? createGoalIdleConfirmationExtension({
+      goal, inventoryReader, scopeForDomain, idleExtension: idleDynamic,
+      model: mapperModel, evidenceRoot,
+      maxConfirmationsPerGoal: config.maxIdleConfirmationsPerGoal ?? 12,
+      maxTurns: config.idleConfirmationMaxTurns ?? 8,
+    }) : null;
     const reviewerCoordinator = createGoalReviewerCoordinatorExtension({
       goal, inventoryReader, scopeForDomain, reviewerExtension: reviewerDynamic,
       reviewerModel: mapperModel, reviewerMaxTurns: config.reviewerMaxTurns ?? 8,
       maxReviewsPerGoal: config.maxReviewsPerGoal ?? 12,
     });
     registry.install(coordinator);
+    if (idleCoordinator) registry.install(idleCoordinator);
     const controlCoordinator = createGoalControlCoordinatorExtension({
       goal, inventoryReader, scopeForDomain, readPage: controlPageReader,
       mapperExtension: dynamic, mapperModel, stateReader,
@@ -821,7 +953,9 @@ export async function runMappingGoal(config, {
       caidoModel: mapperModel, caidoMaxTurns: config.caidoMaxTurns ?? 4,
     }) : null;
     if (proxyCoordinator) registry.install(proxyCoordinator);
-    const rootExtensions = [inspection, stateInspection, coordinator, controlCoordinator, reviewerCoordinator,
+    const rootExtensions = [inspection, stateInspection, coordinator,
+      ...(idleCoordinator ? [idleCoordinator] : []),
+      controlCoordinator, reviewerCoordinator,
       ...(proxyCoordinator ? [proxyCoordinator] : [])];
     const rootInstructions = GOAL_COORDINATOR_INSTRUCTIONS +
       (proxyCoordinator ? `\nAn optional local Caido proxy is configured. After the domain scope
