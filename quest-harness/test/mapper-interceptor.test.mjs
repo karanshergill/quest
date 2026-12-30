@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { createInterceptorBrowserExtension, parseInterceptorJson } from '../mapper-interceptor.mjs';
+import { createInterceptorBrowserExtension, inspectInterceptorReadiness,
+  parseInterceptorJson } from '../mapper-interceptor.mjs';
 
 const origin = 'https://work.mercor.com';
 const contextId = 'fixture-context';
@@ -290,4 +291,73 @@ test('Interceptor leaves idle state unverified without an in-flight request obse
     await extension.close();
     await fs.rm(directory, { recursive: true, force: true });
   }
+});
+
+test('read-only preflight reports a missing Interceptor context before mapping', async () => {
+  const calls = [];
+  const result = await inspectInterceptorReadiness({
+    allowedOrigins: [origin], interceptor: {},
+  }, { run: async (_executable, args) => {
+    calls.push(args);
+    return { success: true, data: [] };
+  } });
+  assert.equal(result.status, 'blocked');
+  assert.deepEqual(result.blockers.map((item) => item.code), ['no_connected_context']);
+  assert.equal(result.idleCdp.status, 'not_configured');
+  assert.ok(result.limitations.some((item) => item.code === 'idle_cdp_not_configured'));
+  assert.deepEqual(calls, [['contexts', '--json']]);
+});
+
+test('read-only preflight sees a scoped tab and reachable idle observer without driving a page', async () => {
+  const calls = [], fetches = [];
+  const result = await inspectInterceptorReadiness({
+    allowedOrigins: [origin], interceptor: { idleCdpUrl: 'http://127.0.0.1:9222' },
+  }, {
+    run: async (_executable, args) => {
+      calls.push(args);
+      if (args[0] === 'contexts') return { success: true, data: [{ id: contextId }] };
+      return { success: true, data: [{ id: 7, url: origin + '/explore?token=private' }] };
+    },
+    fetchImpl: async (url) => {
+      fetches.push(String(url));
+      return { ok: true, json: async () => ({ webSocketDebuggerUrl:
+        'ws://127.0.0.1:9222/devtools/browser/example' }) };
+    },
+  });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.scopedTabCount, 1);
+  assert.equal(result.idleCdp.status, 'reachable');
+  assert.deepEqual(calls.map((args) => args[0]), ['contexts', 'tabs']);
+  assert.deepEqual(fetches, ['http://127.0.0.1:9222/json/version']);
+  assert.doesNotMatch(JSON.stringify(result), /private/);
+});
+
+test('preflight distinguishes an out-of-scope managed tab from a missing context', async () => {
+  const result = await inspectInterceptorReadiness({
+    allowedOrigins: [origin], interceptor: { contextId, group },
+  }, { run: async (_executable, args) => args[0] === 'contexts'
+    ? { success: true, data: [{ id: contextId }] }
+    : { success: true, data: [{
+      id: 7, url: 'https://access.mercor.com/login?token=private',
+      managed: true, group: { label: group },
+    }] } });
+  assert.equal(result.status, 'blocked');
+  assert.deepEqual(result.blockers.map((item) => item.code), ['managed_tab_outside_scope']);
+  assert.match(result.blockers[0].detail, /https:\/\/access\.mercor\.com/);
+  assert.doesNotMatch(JSON.stringify(result), /private/);
+});
+
+test('unavailable CDP idle observer is a recorded limitation, not a UI mapping blocker', async () => {
+  const result = await inspectInterceptorReadiness({
+    allowedOrigins: [origin], interceptor: { idleCdpUrl: 'http://127.0.0.1:9222' },
+  }, {
+    run: async (_executable, args) => args[0] === 'contexts'
+      ? { success: true, data: [{ id: contextId }] }
+      : { success: true, data: [] },
+    fetchImpl: async () => { throw new Error('offline'); },
+  });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.idleCdp.status, 'unavailable');
+  assert.ok(result.limitations.some((item) => item.code === 'idle_cdp_unavailable'));
+  assert.ok(result.limitations.some((item) => item.code === 'no_scoped_tab'));
 });
