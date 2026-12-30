@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deriveCaseFollowups } from './case-followups.mjs';
+import { deriveCaseFollowups } from '../case-followups.mjs';
 
 const names = ['review-ready', 'proposal-ready', 'claim-pending', 'path-broken',
   'capture-broken', 'decision-blocked', 'negative-review'];
