@@ -327,14 +327,25 @@ export async function runReviewSweep(config, {
     remainingEligible = inventories.reduce((sum, item) =>
       sum + item.inventory.reviewQueue.eligible, 0);
     goals.push({ status: result.status, reviewsDelegated: claimIds.length,
-      remainingEligible, runId: result.runId });
+      remainingEligible, runId: result.runId,
+      queues: inventories.map((item) => ({ domain: item.domain,
+        candidatesTotal: item.inventory.reviewQueue.candidatesTotal,
+        allEligibleCount: item.inventory.reviewQueue.allEligibleCount,
+        priorityEligible: item.inventory.reviewQueue.priorityEligible,
+        previouslyDecided: item.inventory.reviewQueue.previouslyDecided,
+        deferredFromPriorGoals: item.inventory.reviewQueue.deferredFromPriorGoals,
+        delegatedThisGoal: item.inventory.reviewQueue.delegatedThisGoal })) });
     if (result.status !== 'done') { status = 'interrupted'; break; }
     if (!remainingEligible) { status = 'queue_exhausted_or_deferred'; break; }
     idle = claimIds.length ? 0 : idle + 1;
     if (idle >= 2) { status = 'stalled'; break; }
   }
+  const lastQueues = goals.at(-1)?.queues ?? [];
+  const deferredCandidateCount = lastQueues.reduce((sum, item) => sum +
+    (item.deferredFromPriorGoals ?? 0) + (item.delegatedThisGoal ?? 0), 0);
   return { status, goals, dispatchesUnique: goals.reduce((n, goal) => n + goal.reviewsDelegated, 0),
-    remainingEligible, dispatchedClaimIds: [...excluded].filter((claimId) =>
+    remainingEligible, deferredCandidateCount,
+    dispatchedClaimIds: [...excluded].filter((claimId) =>
       !initiallyExcluded.has(claimId)).sort(),
     scope: 'case-linked candidate claims; dispatch is not an acceptance decision' };
 }
