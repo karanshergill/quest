@@ -178,7 +178,7 @@ test('domain-only goal bootstraps from browser evidence and then maps its discov
   models.setProvider(faux.provider);
   const model = { provider: 'faux', modelId: faux.getModel().id };
   const observed = { scopeExists: false, caseStatus: null, capture: false,
-    inspections: 0, delegations: [] };
+    inspections: 0, delegations: [], closed: [] };
   const inventoryReader = async () => {
     observed.inspections++;
     return { bootstrapNeeded: !observed.scopeExists || !observed.caseStatus,
@@ -190,7 +190,8 @@ test('domain-only goal bootstraps from browser evidence and then maps its discov
       claimStanding: { active: 0, candidate: observed.caseStatus === 'observed_unmapped' ? 1 : 0 },
     };
   };
-  const mapperExtensionsForJob = (job) => [defineExtension({
+  const mapperExtensionsForJob = (job) => {
+    const extension = defineExtension({
     name: 'fixture-domain-mapper', tools: [
       defineTool({ name: 'observe_page', description: 'Capture entry evidence', parameters: obj({}),
         replay: 'safe', execute: async () => {
@@ -219,7 +220,10 @@ test('domain-only goal bootstraps from browser evidence and then maps its discov
           return { output: [{ type: 'text', text: '{"status":"observed_unmapped"}' }] };
         } }),
     ],
-  })];
+    });
+    Object.defineProperty(extension, 'close', { value: async () => observed.closed.push(job.jobId) });
+    return [extension];
+  };
   faux.setResponses([
     fauxAssistantMessage([fauxToolCall('inspect_mapping_scope', {})], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxToolCall('delegate_mapping',
@@ -254,6 +258,11 @@ test('domain-only goal bootstraps from browser evidence and then maps its discov
   assert.equal(observed.delegations.length, 1);
   assert.match(observed.delegations[0].jobId, /\.entry-1$/);
   assert.match(result.answer, /one gap/i);
+  assert.ok(observed.closed.includes('quest_template'));
+  assert.ok(observed.closed.some((jobId) => jobId.endsWith('.discover-1')));
+  assert.ok(observed.closed.some((jobId) => jobId.endsWith('.entry-1')));
+  assert.equal(new Set(observed.closed).size, observed.closed.length,
+    'each child binding must be closed once');
 });
 
 test('goal coordinator delegates one candidate to an isolated reviewer child', async () => {
