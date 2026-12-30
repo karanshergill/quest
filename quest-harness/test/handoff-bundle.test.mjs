@@ -218,6 +218,7 @@ test('blind reviewer reconstructs a two-state action and open blocker from the b
         'trace', '--bundle', fx.destination, '--id', cliGaps.items[0].id], { encoding: 'utf8' }));
     assert.equal(cliTrace.relatedGaps[0].key, 'gap_next');
     assert.match(review.report, /unclassified occurrence/);
+    assert.match(review.report, /handoff-bundle\.mjs trace --bundle/);
     assert.equal(trace.boundaries.identity, 'unknown unless independently verified');
     assert.deepEqual(bundleRecordIndex(review).cases[0].routes, ['/details', '/home']);
     assert.equal(bundleGraph(review).counts.leadsTo, 1);
