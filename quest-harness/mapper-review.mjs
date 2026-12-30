@@ -164,10 +164,8 @@ export async function inspectObservedClaim(rawConfig, claimId) {
       id(row.observed_context) === context)
     .flatMap((row) => (row.evidence_refs ?? []).map(id)));
   const linkedCount = evidenceIds.filter((value) => linked.has(value)).length;
-  if (linkedCount !== evidenceIds.length) {
-    throw new Error('Only ' + linkedCount + '/' + evidenceIds.length +
-      ' direct supports are linked to a case in this scope');
-  }
+  // Case linkage helps coverage bookkeeping, but direct same-context evidence
+  // can be independently reviewed before a coverage case references it.
   const coveredIds = sorted(covered.map((row) => id(row.out)));
   if (covered.some((row) => row.values === 'all' || !Array.isArray(row.values) ||
       row.values.some((value) => !['existence', 'recognition_note'].includes(value)))) {
@@ -319,6 +317,7 @@ export async function inspectObservedClaim(rawConfig, claimId) {
     definitions = [{ id: stateId, name: redacted(first(states).name).slice(0, 120) }];
   }
   return { claimId, standing: claim.standing, kind, evidenceIds, coveredIds,
+    caseLinkedEvidenceCount: linkedCount,
     definitions, previews, action, history: claim.history ?? [] };
 }
 
@@ -438,10 +437,9 @@ export async function recordReviewDecision(rawConfig, args) {
     id(row.observed_context) === context)
     .flatMap((row) => (row.evidence_refs ?? []).map(id)));
   const linkedEvidenceIds = evidenceIds.filter((value) => linked.has(value));
-  if (!linkedEvidenceIds.length ||
-      (args.outcome === 'declined' && linkedEvidenceIds.length !== evidenceIds.length)) {
-    throw new Error('Review decision has no sufficient case-linked support in this scope');
-  }
+  // A decision may be made from direct scoped occurrence evidence even when
+  // no coverage case has incorporated the capture yet. Declines still require
+  // full verified artifacts via inspectObservedClaim above.
   const obsIds = evidenceIds.filter((value) => value.startsWith('ui_observation:'));
   const interactionIds = evidenceIds.filter((value) => value.startsWith('interaction_occurrence:'));
   const [observations, interactions] = await sql(config, [
@@ -488,7 +486,7 @@ export function createClaimReviewerExtension(config) {
   const validated = configFor(config);
   return defineExtension({ name: 'quest-claim-reviewer', tools: [
     defineTool({ name: 'inspect_claim_evidence', replay: 'safe',
-      description: 'Read and verify one narrow candidate claim, its exact case-linked UI evidence, local artifact SHA-256 and redacted snapshots. This does not accept it.',
+      description: 'Read and verify one narrow candidate claim, exact same-context UI evidence, local artifact SHA-256 and redacted snapshots. Case linkage is reported separately and is not proof. This does not accept it.',
       parameters: obj({ claimId: str() }),
       execute: async ({ claimId }) => {
         const { history, ...summary } = await inspectObservedClaim(validated, claimId);
@@ -503,7 +501,7 @@ export function createClaimReviewerExtension(config) {
       execute: async (args) => ({ output: [{ type: 'text', text: JSON.stringify(await acceptObservedClaim(validated, args)) }] }),
     }),
     defineTool({ name: 'record_review_decision', replay: 'safe',
-      description: 'Record a case-linked declined or inconclusive review without changing claim standing. Decline requires verified artifacts; inconclusive records whether evidence verification failed.',
+      description: 'Record a scoped declined or inconclusive review without changing claim standing. Decline requires verified artifacts; inconclusive records whether evidence verification failed.',
       parameters: obj({ claimId: str(), outcome: str(), reason: str() }),
       execute: async (args) => ({ output: [{ type: 'text', text: JSON.stringify(await recordReviewDecision(validated, args)) }] }),
     }),
