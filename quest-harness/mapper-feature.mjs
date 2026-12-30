@@ -158,14 +158,18 @@ export async function proposeFeatureScreen(rawConfig, args) {
     `INSERT RELATION IGNORE INTO supported_by { id: supported_by:map_${short}, in: ${claimId}, out: ${args.observationId}, added_by: ${q(author)} }`,
     'COMMIT',
   ].join(';\n') + ';');
-  const [claims, edges, covers, supports] = await sql(config, [
+  const [claims, featuresAfter, edges, covers, supports] = await sql(config, [
     `SELECT id, application, basis, source, standing FROM ${claimId}`,
+    `SELECT id, application, slug, name, purpose FROM ${featureId}`,
     `SELECT id, in, out FROM ${edgeId}`,
     `SELECT out, values FROM covers WHERE in = ${claimId}`,
     `SELECT out FROM supported_by WHERE in = ${claimId}`,
   ].join(';\n') + ';');
   if (id(first(claims)?.application) !== app || first(claims)?.basis !== 'observed' ||
-      first(claims)?.source !== 'app_explorer' || id(first(edges)?.in) !== featureId ||
+      first(claims)?.source !== 'app_explorer' ||
+      id(first(featuresAfter)?.application) !== app || first(featuresAfter)?.slug !== args.featureSlug ||
+      first(featuresAfter)?.name !== name || first(featuresAfter)?.purpose !== purpose ||
+      id(first(edges)?.in) !== featureId ||
       id(first(edges)?.out) !== screenId || covers.length !== 2 ||
       !covers.some((row) => id(row.out) === featureId) || !covers.some((row) => id(row.out) === edgeId) ||
       supports.length !== 1 || id(first(supports)?.out) !== args.observationId) {
