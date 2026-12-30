@@ -118,7 +118,7 @@ function guide(handoff, manifest) {
     'The index, human report, graph relations, case statuses, claim standing, review decisions, open gaps, bounded full control index, and exact capture files are inside this bundle.',
     'Use `node handoff-bundle.mjs verify --bundle /private/review.bundle.gz` on a machine with this repository. It needs no browser or database.',
     'Use `node handoff-bundle.mjs report --bundle /private/review.bundle.gz` for the redacted map.',
-    'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id claim:ID` to follow case or claim evidence to artifact IDs.',
+    'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id RECORD:ID` to follow a case, claim, observation, or interaction to exact capture IDs. Gap diagnostics include record IDs that can be traced this way.',
     'Use `node handoff-bundle.mjs controls --bundle /private/review.bundle.gz` for every indexed control, attempted receipt IDs and explicit omissions. The JSON has no control labels.',
     'Use `node handoff-bundle.mjs graph --bundle /private/review.bundle.gz` for every evidence-reached graph relation and exact count.',
     'Use `node handoff-bundle.mjs extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture` to inspect one raw file.',
@@ -400,14 +400,18 @@ function caseBlockerCertificate(data, caseItem) {
     interpretation: 'Queue codes describe mapping pipeline eligibility; they do not prove an external application blocker.' };
 }
 
-/** Safe ID-level path from a case or claim to exact capture files. */
+/** Safe ID-level path from a case, claim, observation, or interaction to exact capture files. */
 export function traceBundleRecord(review, recordId) {
-  if (!RECORD.test(recordId ?? '')) fail('Expected a case or claim record ID');
+  if (!RECORD.test(recordId ?? '')) fail('Expected a case, claim, observation, or interaction record ID');
   const data = review.handoff;
   const caseItem = (data.inventory?.cases ?? []).find((item) => item.id === recordId);
   const claim = (data.claims ?? []).find((item) => item.id === recordId);
-  if (Boolean(caseItem) === Boolean(claim)) fail('Unknown or ambiguous case/claim ID');
-  const evidenceRefs = caseItem?.evidenceRefs ?? claim.evidenceRefs;
+  const observationItem = (data.observations ?? []).find((item) => item.id === recordId);
+  const interactionItem = (data.interactions ?? []).find((item) => item.id === recordId);
+  if ([caseItem, claim, observationItem, interactionItem].filter(Boolean).length !== 1) {
+    fail('Unknown or ambiguous case/claim/evidence ID');
+  }
+  const evidenceRefs = caseItem?.evidenceRefs ?? claim?.evidenceRefs ?? [recordId];
   const captureRefs = (id) => (data.captures ?? []).filter((edge) => edge.in === id).map((edge) => {
     const artifact = (data.artifacts ?? []).find((item) => item.id === edge.out);
     return { position: edge.position, artifactId: edge.out,
@@ -451,14 +455,21 @@ export function traceBundleRecord(review, recordId) {
     return (Number.isFinite(left) ? left : Infinity) -
       (Number.isFinite(right) ? right : Infinity) || a.id.localeCompare(b.id);
   });
-  const linkedClaims = caseItem ? (data.claims ?? [])
+  const linkedClaims = caseItem || observationItem || interactionItem ? (data.claims ?? [])
     .filter((item) => item.evidenceRefs?.some((id) => evidenceRefs.includes(id)))
     .map((item) => ({ id: item.id, standing: item.standing, evidenceRefs: item.evidenceRefs })) : [];
+  const linkedCases = observationItem || interactionItem ? (data.inventory?.cases ?? [])
+    .filter((item) => item.evidenceRefs?.includes(recordId))
+    .map((item) => ({ id: item.id, sourceId: item.sourceId, status: item.status })) : [];
+  const relatedGaps = (data.inventory?.gapDiagnostics?.items ?? [])
+    .filter((item) => item.id === recordId)
+    .map((item) => ({ key: item.key, kind: item.kind, disposition: item.disposition,
+      reasonCode: item.reasonCode, reason: item.reason, wouldCloseIt: item.wouldCloseIt }));
   return { domain: data.domain, scope: data.scope, id: recordId,
-    kind: caseItem ? 'case' : 'claim',
-    status: caseItem?.status ?? claim.standing,
+    kind: caseItem ? 'case' : claim ? 'claim' : observationItem ? 'observation' : 'interaction',
+    status: caseItem?.status ?? claim?.standing ?? 'recorded',
     evidence, timeline, timelineBasis: 'recorded timestamps; before/after IDs are authoritative; effects are not inferred',
-    linkedClaims, covers: claim?.covers ?? [],
+    linkedClaims, linkedCases, relatedGaps, covers: claim?.covers ?? [],
     blockerCertificate: caseItem ? caseBlockerCertificate(data, caseItem) : null,
     caseSummary: caseItem ? { sourceId: caseItem.sourceId, area: caseItem.area,
       context: caseItem.context,
@@ -617,10 +628,11 @@ async function main() {
     finally { await file.close(); }
     process.stdout.write(JSON.stringify({ destination: target, sha256: item.sha256 }) + '\n');
   } else {
-    fail('Usage: node handoff-bundle.mjs create --domain exact.example --handoff /private/handoff.json --evidence-root /private/evidence --out /private/review.bundle.gz | verify|report|index|controls|graph|gaps --bundle /private/review.bundle.gz | trace --bundle /private/review.bundle.gz --id claim:ID | extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture');
+    fail('Usage: node handoff-bundle.mjs create --domain exact.example --handoff /private/handoff.json --evidence-root /private/evidence --out /private/review.bundle.gz | verify|report|index|controls|graph|gaps --bundle /private/review.bundle.gz | trace --bundle /private/review.bundle.gz --id RECORD:ID | extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture');
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => { process.stderr.write(`Quest handoff bundle: ${error.message}\n`); process.exitCode = 1; });
 }
+
