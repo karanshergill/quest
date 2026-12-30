@@ -33,8 +33,23 @@ page text, and includes before and after captures for an interaction:
 ```sh
 node handoff-bundle.mjs index --bundle /private/review.bundle.gz
 node handoff-bundle.mjs controls --bundle /private/review.bundle.gz
-node handoff-bundle.mjs trace --bundle /private/review.bundle.gz --id claim:ID
+node handoff-bundle.mjs graph --bundle /private/review.bundle.gz
+node handoff-bundle.mjs gaps --bundle /private/review.bundle.gz
+node handoff-bundle.mjs trace --bundle /private/review.bundle.gz --id coverage_case:ID
 ```
+
+The `graph` output includes all exported evidence-reached relations, exact
+per-relation counts and scoped definitions. The human report shows a bounded
+edge preview with total, shown and omitted counts. A case `trace` includes a
+recorded-time timeline with before/after observation IDs and route keys for
+each performed interaction; those links are evidence, not inferred effects.
+The trace also gives a stage-specific blocker certificate with recorded case
+reason, proposal and contract-review codes, scan completeness, and inspection
+failures. A failed inspection remains unresolved; it does not certify an
+external application restriction. The offline `gaps` output contains every
+scoped diagnostic row with its reason code, disposition, and closure condition.
+The export refuses to freeze an incomplete or changed gap scan. The report
+lists every gap and names the case queues whose scans failed.
 
 The offline `controls` output lists every control key derived from verified
 bundled snapshots within its explicit budgets, with route, role, disabled and
