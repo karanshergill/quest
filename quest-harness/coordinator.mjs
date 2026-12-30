@@ -128,6 +128,21 @@ direct observed candidates not yet linked to a coverage case. After each review,
 or inconclusive review remains candidate; do not retry it in this goal. Report
 accepted and remaining candidates.`;
 
+export const CONTROL_FOCUS_INSTRUCTIONS = `This goal follows a mapping round with
+no new recorded UI action evidence while verified control leads remain. After
+inspect_mapping_scope, inspect_control_page for an observed route. Follow the
+cursor past attempted or disabled controls. Choose one page with a visible,
+enabled, unattempted control whose effect can be explored safely; call
+delegate_control_page with that exact inspected page token and a unique sliceId.
+The child must first verify the live element and either capture a before,
+action receipt and after observation, or report a specific reason it could not
+attempt that control. A tool result of "done", a fresh observation alone, or
+a candidate claim is not action evidence. Do not repeat a page with no
+recorded action merely to seek a better answer. If every inspected lead is
+unavailable, disabled, requires private values, or risks a final external or
+irreversible effect, report the exact keys and reason categories. Do not
+invent a path, interact blindly, or claim the application is complete.`;
+
 export const REVIEWER_INSTRUCTIONS = `You are an independent Quest evidence reviewer.
 You receive one candidate claim ID and a domain. Call inspect_claim_evidence to read
 the exact linked occurrence, verified artifact bytes, visible snapshot excerpts and,
@@ -987,6 +1002,7 @@ export async function runMappingGoal(config, {
       controlCoordinator, reviewerCoordinator,
       ...(proxyCoordinator ? [proxyCoordinator] : [])];
     const rootInstructions = GOAL_COORDINATOR_INSTRUCTIONS +
+      (config.controlFocus === true ? '\n' + CONTROL_FOCUS_INSTRUCTIONS : '') +
       (proxyCoordinator ? `\nAn optional local Caido proxy is configured. After the domain scope
 exists, delegate_proxy_collection once per domain. It is an independent,
 bounded metadata phase. If unavailable or empty, report that proxy evidence
