@@ -29,6 +29,7 @@ const safeNote = (value, max = 240) => typeof value === 'string' ?
     .replace(/[\r\n|<>\x00-\x1f]/g, ' ').replace(/`/g, "'").slice(0, max) : '—';
 const caseStage = (stage, caseItem) => {
   if (!stage) return 'not exported';
+  if (caseItem.status !== 'observed_unmapped') return 'not in this stage';
   const blocked = rows(stage.blockedCases, 1000).find((item) => item.caseId === caseItem.id);
   if (blocked) return list(rows(blocked.blockers, 20).map(source), 20);
   if (rows(stage.eligible, 1000).some((item) => item.caseId === caseItem.id)) return 'eligible';
