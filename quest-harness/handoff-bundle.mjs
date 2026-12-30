@@ -120,6 +120,7 @@ function guide(handoff, manifest) {
     'Use `node handoff-bundle.mjs report --bundle /private/review.bundle.gz` for the redacted map.',
     'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id claim:ID` to follow case or claim evidence to artifact IDs.',
     'Use `node handoff-bundle.mjs controls --bundle /private/review.bundle.gz` for every indexed control, attempted receipt IDs and explicit omissions. The JSON has no control labels.',
+    'Use `node handoff-bundle.mjs graph --bundle /private/review.bundle.gz` for every evidence-reached graph relation and exact count.',
     'Use `node handoff-bundle.mjs extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture` to inspect one raw file.',
     '',
     'The archive contains private screenshots, snapshots, and receipts. Keep it local with restricted file access. The role outline contains role counts only; it does not remove sensitive text from raw captures.',
@@ -375,6 +376,27 @@ export async function verifyHandoffBundle(filename) {
   return { manifest, handoff, report, controlCoverage, assets: assetsById };
 }
 
+/** Stage-specific structural blocker certificate, with no inferred application restriction. */
+function caseBlockerCertificate(data, caseItem) {
+  const queues = data.inventory?.caseDiagnostics ?? {};
+  const stage = (key) => {
+    const queue = queues[key];
+    if (!queue) return { classification: 'not_exported', scannedComplete: false,
+      inspectionFailures: null, blockers: [] };
+    const blocked = (queue.blockedCases ?? []).find((item) => item.caseId === caseItem.id);
+    const eligible = (queue.eligible ?? []).some((item) => item.caseId === caseItem.id);
+    return { classification: blocked ? 'blocked' : eligible ? 'eligible' :
+      queue.scannedComplete ? 'not_in_queue' : 'scan_incomplete',
+    scannedComplete: Boolean(queue.scannedComplete),
+    inspectionFailures: queue.inspectionFailures ?? null,
+    blockers: blocked?.blockers ?? [] };
+  };
+  return { caseId: caseItem.id, caseSourceId: caseItem.sourceId,
+    status: caseItem.status, recordedReason: caseItem.reason ?? null,
+    proposal: stage('proposal'), contractReview: stage('contractReview'),
+    interpretation: 'Queue codes describe mapping pipeline eligibility; they do not prove an external application blocker.' };
+}
+
 /** Safe ID-level path from a case or claim to exact capture files. */
 export function traceBundleRecord(review, recordId) {
   if (!RECORD.test(recordId ?? '')) fail('Expected a case or claim record ID');
@@ -407,23 +429,50 @@ export function traceBundleRecord(review, recordId) {
   });
   const split = caseItem ? (data.caseSplits ?? []).find((item) =>
     item.id === caseItem.supersededBy || item.children?.includes(caseItem.id)) : null;
+  const observationById = new Map((data.observations ?? []).map((item) => [item.id, item]));
+  const interactionById = new Map((data.interactions ?? []).map((item) => [item.id, item]));
+  const timeline = evidenceRefs.map((evidenceId) => {
+    const observation = observationById.get(evidenceId);
+    const action = interactionById.get(evidenceId);
+    return { id: evidenceId,
+      kind: observation ? 'observation' : action ? 'interaction' : 'other evidence',
+      observedAt: observation?.observedAt ?? action?.observedAt ?? null,
+      routeKey: observation?.routeKey ?? null,
+      actionSummary: action?.summary ?? null,
+      beforeObservationId: action?.before ?? null, afterObservationId: action?.after ?? null,
+      beforeRouteKey: action ? observationById.get(action.before)?.routeKey ?? null : null,
+      afterRouteKey: action ? observationById.get(action.after)?.routeKey ?? null : null,
+      captureArtifactIds: captureRefs(evidenceId).map((entry) => entry.artifactId) };
+  }).sort((a, b) => {
+    const left = Date.parse(a.observedAt ?? ''), right = Date.parse(b.observedAt ?? '');
+    return (Number.isFinite(left) ? left : Infinity) -
+      (Number.isFinite(right) ? right : Infinity) || a.id.localeCompare(b.id);
+  });
   const linkedClaims = caseItem ? (data.claims ?? [])
     .filter((item) => item.evidenceRefs?.some((id) => evidenceRefs.includes(id)))
     .map((item) => ({ id: item.id, standing: item.standing, evidenceRefs: item.evidenceRefs })) : [];
   return { domain: data.domain, scope: data.scope, id: recordId,
     kind: caseItem ? 'case' : 'claim',
     status: caseItem?.status ?? claim.standing,
-    evidence, linkedClaims, covers: claim?.covers ?? [],
+    evidence, timeline, timelineBasis: 'recorded timestamps; before/after IDs are authoritative; effects are not inferred',
+    linkedClaims, covers: claim?.covers ?? [],
+    blockerCertificate: caseItem ? caseBlockerCertificate(data, caseItem) : null,
+    caseSummary: caseItem ? { sourceId: caseItem.sourceId, area: caseItem.area,
+      context: caseItem.context,
+      observedContext: caseItem.observedContext ?? null,
+      reason: caseItem.reason ?? null } : null,
     mapRecords: caseItem?.mapRecords ?? [],
     contracts: caseItem ? (data.caseContracts ?? [])
       .filter((item) => item.caseId === caseItem.id)
       .map((item) => ({ id: item.id, proposalSha256: item.proposalSha256,
+        title: item.title, boundary: item.boundary,
         statePath: item.statePath, actionPath: item.actionPath,
         evidenceRefs: item.evidenceRefs, claimRefs: item.claimRefs,
         reviews: (data.caseContractReviews ?? [])
           .filter((decision) => decision.contractId === item.id)
           .map((decision) => ({ id: decision.id, outcome: decision.outcome,
-            evidenceRefs: decision.evidenceRefs, verificationIssue: decision.verificationIssue })) })) : [],
+            evidenceRefs: decision.evidenceRefs, verificationIssue: decision.verificationIssue,
+            reason: decision.reason, recordedAt: decision.recordedAt })) })) : [],
     lineage: caseItem ? { sourceId: caseItem.sourceId,
       derivedFrom: caseItem.derivedFrom ?? null,
       supersededBy: caseItem.supersededBy ?? null,
@@ -432,6 +481,29 @@ export function traceBundleRecord(review, recordId) {
         children: split.children, assignmentSha256: split.assignmentSha256 } : null } : null,
     boundaries: data.boundary,
     completeness: 'not asserted' };
+}
+
+export function bundleGraph(review) {
+  const data = review.handoff;
+  const kinds = ['instanceOf', 'hasScreen', 'offers', 'leadsTo'];
+  const relations = Object.fromEntries(kinds.map((kind) => [kind, data.graph?.[kind] ?? []]));
+  return { format: 'quest.offline-evidence-graph.v1', domain: data.domain,
+    scope: data.scope, context: data.context,
+    boundary: 'evidence-reached relations only; no inferred effect or application completeness',
+    definitions: data.definitions, relations,
+    counts: Object.fromEntries(kinds.map((kind) => [kind, relations[kind].length])) };
+}
+
+export function bundleGapDiagnostics(review) {
+  const inventory = review.handoff.inventory ?? {};
+  const diagnostics = inventory.gapDiagnostics;
+  return { domain: review.handoff.domain, scope: review.handoff.scope,
+    reported: inventory.gaps?.number ?? null,
+    indexed: diagnostics?.items?.length ?? 0,
+    scannedComplete: diagnostics?.scannedComplete === true,
+    pagesRead: diagnostics?.pagesRead ?? null, byKind: diagnostics?.byKind ?? [],
+    items: diagnostics?.items ?? [],
+    boundary: 'scoped diagnostic leads only; unknown roles and outcomes remain unknown' };
 }
 
 export function bundleControlCoverage(review) {
@@ -444,17 +516,39 @@ export function bundleControlCoverage(review) {
 export function bundleRecordIndex(review) {
   const data = review.handoff;
   return { domain: data.domain, scope: data.scope,
-    cases: (data.inventory?.cases ?? []).map((item) =>
-      ({ id: item.id, sourceId: item.sourceId, status: item.status,
+    cases: (data.inventory?.cases ?? []).map((item) => {
+      const observationById = new Map((data.observations ?? []).map((row) => [row.id, row]));
+      const interactionById = new Map((data.interactions ?? []).map((row) => [row.id, row]));
+      const routes = [...new Set((item.evidenceRefs ?? []).flatMap((ref) => {
+        const observation = observationById.get(ref);
+        const action = interactionById.get(ref);
+        return observation ? [observation.routeKey] : action ?
+          [observationById.get(action.before)?.routeKey, observationById.get(action.after)?.routeKey] : [];
+      }).filter(Boolean))].sort();
+      return { id: item.id, sourceId: item.sourceId, status: item.status,
+        area: item.area, observedContext: item.observedContext ?? null,
+        reason: item.reason ?? null, routes,
         derivedFrom: item.derivedFrom ?? null,
         supersededBy: item.supersededBy ?? null,
-        evidenceCount: item.evidenceRefs?.length ?? 0 })),
+        evidenceCount: item.evidenceRefs?.length ?? 0 };
+    }),
     claims: (data.claims ?? []).map((item) =>
       ({ id: item.id, standing: item.standing, evidenceCount: item.evidenceRefs?.length ?? 0 })),
     contracts: (data.caseContracts ?? []).map((item) =>
       ({ id: item.id, caseId: item.caseId, evidenceCount: item.evidenceRefs?.length ?? 0,
         reviewOutcome: (data.caseContractReviews ?? []).find((decision) =>
           decision.contractId === item.id)?.outcome ?? 'pending' })),
+    graph: { counts: bundleGraph(review).counts,
+      boundary: 'evidence-reached relations only' },
+    gapDiagnostics: { reported: data.inventory?.gaps?.number ?? null,
+      indexed: data.inventory?.gapDiagnostics?.items?.length ?? 0,
+      scannedComplete: data.inventory?.gapDiagnostics?.scannedComplete === true },
+    caseQueueDiagnostics: Object.fromEntries(['proposal', 'contractReview'].map((key) => {
+      const stage = data.inventory?.caseDiagnostics?.[key];
+      return [key, { scannedComplete: stage?.scannedComplete === true,
+        inspectionFailures: stage?.inspectionFailures ?? null,
+        blockedCases: stage?.blockedCases?.length ?? null }];
+    })),
     controlCoverage: review.controlCoverage ? {
       routeCount: review.controlCoverage.routeCount,
       controlCount: review.controlCoverage.controlCount,
@@ -487,12 +581,13 @@ async function main() {
     process.stdout.write(JSON.stringify({ destination: result.destination, bytes: result.bytes,
       artifactCount: result.manifest.artifactCount, sidecarCount: result.manifest.sidecarCount,
       fingerprintSha256: result.manifest.handoffFingerprintSha256 }) + '\n');
-  } else if (command === 'verify' || command === 'report' || command === 'index' || command === 'controls') {
+  } else if (command === 'verify' || command === 'report' || command === 'index' || command === 'controls' || command === 'graph' || command === 'gaps') {
     const args = argsOf(argv, ['--bundle']);
     const result = await verifyHandoffBundle(args['--bundle']);
     if (command === 'report') process.stdout.write(result.report);
     else if (command === 'index') process.stdout.write(JSON.stringify(bundleRecordIndex(result), null, 2) + '\n');
     else if (command === 'controls') process.stdout.write(JSON.stringify(bundleControlCoverage(result), null, 2) + '\n');
+    else if (command === 'graph') process.stdout.write(JSON.stringify(bundleGraph(result), null, 2) + '\n');
     else process.stdout.write(JSON.stringify({ domain: result.manifest.domain,
       scope: result.manifest.scope, artifactCount: result.manifest.artifactCount,
       sidecarCount: result.manifest.sidecarCount,
@@ -518,7 +613,7 @@ async function main() {
     finally { await file.close(); }
     process.stdout.write(JSON.stringify({ destination: target, sha256: item.sha256 }) + '\n');
   } else {
-    fail('Usage: node handoff-bundle.mjs create --domain exact.example --handoff /private/handoff.json --evidence-root /private/evidence --out /private/review.bundle.gz | verify|report|index|controls --bundle /private/review.bundle.gz | trace --bundle /private/review.bundle.gz --id claim:ID | extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture');
+    fail('Usage: node handoff-bundle.mjs create --domain exact.example --handoff /private/handoff.json --evidence-root /private/evidence --out /private/review.bundle.gz | verify|report|index|controls|graph|gaps --bundle /private/review.bundle.gz | trace --bundle /private/review.bundle.gz --id claim:ID | extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture');
   }
 }
 
