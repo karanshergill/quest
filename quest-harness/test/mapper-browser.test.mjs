@@ -63,3 +63,51 @@ test('browser mapper captures scoped evidence and reuses a stable source ID', as
     await fs.rm(directory, { recursive: true, force: true });
   }
 });
+
+test('idle proof requires five seconds of unchanged visible state and verified replay', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'quest-idle-browser-'));
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'text/html');
+    response.end(request.url === '/dynamic'
+      ? '<title>Dynamic</title><h1>Dynamic</h1><p id="tick">Ready</p><script>setInterval(() => document.querySelector("#tick").setAttribute("data-tick", String(Date.now())), 100)</script>'
+      : '<title>Stable</title><h1>Stable view</h1><p>Ready</p>');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  let extension;
+  try {
+    extension = createBrowserExtension({
+      allowedOrigins: [origin], evidenceRoot: path.join(directory, 'evidence'),
+      launch: { userDataDir: path.join(directory, 'profile'), headless: true,
+        ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) },
+    });
+    const observe = extension.tools.find((tool) => tool.name === 'observe_page');
+    const idle = extension.tools.find((tool) => tool.name === 'verify_idle_page');
+    const before = JSON.parse((await observe.execute({ sourceId: 'stable-before', url: origin + '/' })).output[0].text);
+    const args = { idleId: 'stable-proof', beforeSourceId: 'stable-before',
+      afterSourceId: 'stable-after', url: origin + '/' };
+    const verified = JSON.parse((await idle.execute(args)).output[0].text);
+    assert.ok(verified.unchangedForMs >= 5000);
+    assert.equal(verified.requestOpen, false);
+    assert.equal(verified.domMutations, 0);
+    assert.equal(verified.after.snapshotSha256, before.snapshotSha256);
+    assert.equal(verified.after.screenshotSha256, verified.startScreenshotSha256);
+    assert.match(verified.idleProofSha256, /^[a-f0-9]{64}$/);
+    const replay = JSON.parse((await idle.execute(args)).output[0].text);
+    assert.equal(replay.reused, true);
+    assert.equal(replay.idleProofSha256, verified.idleProofSha256);
+
+    await observe.execute({ sourceId: 'dynamic-before', url: origin + '/dynamic' });
+    await assert.rejects(idle.execute({ idleId: 'dynamic-proof', beforeSourceId: 'dynamic-before',
+      afterSourceId: 'dynamic-after', url: origin + '/dynamic' }), /View changed/);
+    await assert.rejects(fs.access(path.join(directory, 'evidence', 'dynamic-after.json')), /ENOENT/);
+    const tampered = { ...JSON.parse(await fs.readFile(verified.idleProofPath, 'utf8')), requestOpen: true };
+    await fs.writeFile(verified.idleProofPath, JSON.stringify(tampered));
+    await assert.rejects(idle.execute(args), /replay disagrees/);
+  } finally {
+    await extension?.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
