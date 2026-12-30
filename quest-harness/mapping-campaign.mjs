@@ -219,7 +219,7 @@ export async function runMappingCampaign(config, {
     }
     round.mappingRunId = mapped.runId ?? null;
     if (mapped.status !== 'done') {
-      status = 'mapping_interrupted';
+      status = mapped.status === 'timed_out' ? 'mapping_timeout' : 'mapping_interrupted';
       await refreshAfterInterruption();
       rounds.push(round);
       break;
