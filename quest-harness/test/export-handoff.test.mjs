@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { assembleHandoff, artifactManifest, caidoEvidenceAudit } from '../export-handoff.mjs';
+import { assembleHandoff, artifactManifest, caidoEvidenceAudit, exportHandoff } from '../export-handoff.mjs';
 
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -324,4 +324,33 @@ test('proxy metadata audit verifies exact origin and keeps transport leads separ
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('export passes a string SurrealDB URL to stage queue readers', async () => {
+  const operator = {
+    surreal: { url: 'http://127.0.0.1:8000', namespace: 'test', database: 'test',
+      username: 'test', password: 'test', fetchImpl: async () => ({
+        ok: true, json: async () => [{ status: 'OK', result: [] }],
+      }) },
+    browser: { evidenceRoot: os.tmpdir() },
+  };
+  const plan = { applicationId: 'fixture', environmentId: 'fixture',
+    contextId: 'fixture', scopeId: 'fixture', bootstrapNeeded: false };
+  const checkedQueue = async (config, domain, receivedPlan) => {
+    assert.equal(domain, 'fixture.example');
+    assert.equal(receivedPlan, plan);
+    assert.equal(typeof config.url, 'string');
+    assert.equal(new URL('sql', config.url.endsWith('/') ? config.url : config.url + '/').pathname, '/sql');
+    return { domain, eligible: [], blockedCounts: {}, blockedCases: [],
+      scannedComplete: true, inspectionFailures: 0 };
+  };
+  const result = await exportHandoff(operator, 'fixture.example', {
+    resolveScope: async () => plan,
+    inventoryReader: async () => ({ total: 0, counts: {}, coverage: {},
+      gaps: { number: 0, sample: [] }, checkMap: {}, claimStanding: {}, frontier: {} }),
+    gapReader: async () => ({ number: 0, items: [], byKind: [], scannedComplete: true }),
+    proposalQueueReader: checkedQueue, contractQueueReader: checkedQueue,
+  });
+  assert.equal(result.format, 'quest.black-box.handoff.v1');
+  assert.equal(result.inventory.caseDiagnostics.proposal.scannedComplete, true);
 });
