@@ -170,3 +170,56 @@ test('integrity leads expose only scoped record IDs and observed safe focus keys
   assert.doesNotMatch(sanitized, /alice@example|jane-doe|private details|DROP|else\.example/);
 });
 
+
+
+test('review queue includes unlinked same-context mapper evidence but never accepts it', async () => {
+  const suffix = 'a'.repeat(24);
+  const presence = 'claim:map_presence_' + suffix;
+  const feature = 'claim:map_feature_' + 'b'.repeat(24);
+  const transition = 'claim:map_transition_' + 'c'.repeat(24);
+  const foreign = 'claim:map_presence_' + 'd'.repeat(24);
+  const artifactOnly = 'claim:map_presence_' + 'e'.repeat(24);
+  const calls = [];
+  const inventory = await readScopeInventory({ ...base, fetchImpl: async (_url, request) => {
+    calls.push(request.body);
+    if (calls.length === 1) return sqlReply([
+      [{ id: 'application:fixture' }],
+      [{ id: 'mapping_scope:fixture', application: 'application:fixture' }],
+      [{ id: 'observation_context:fixture', application: 'application:fixture' }],
+    ]);
+    if (calls.length === 2) return sqlReply([
+      [], { db_ready: false, total: 0 },
+      { number: 2, by_kind: [{ gap: 'unclassified occurrence', number: 2 }], gaps: [] },
+      { number: 0, rules_checked: 1 },
+      [presence, feature, transition, foreign, artifactOnly].map((id) => ({ id })),
+    ]);
+    if (calls.length === 3) return sqlReply([[
+      { in: presence, out: 'ui_observation:unlinked' },
+      { in: feature, out: 'ui_observation:unlinked' },
+      { in: transition, out: 'ui_observation:unlinked' },
+      { in: foreign, out: 'ui_observation:foreign' },
+      { in: artifactOnly, out: 'artifact:proof' },
+    ]]);
+    if (calls.length === 4) return sqlReply([[
+      { id: 'ui_observation:unlinked', application: 'application:fixture',
+        context: 'observation_context:fixture', source: 'app_explorer' },
+      { id: 'ui_observation:foreign', application: 'application:fixture',
+        context: 'observation_context:other', source: 'app_explorer' },
+    ]]);
+    if (calls.length === 5) return sqlReply([[
+      { id: 'ui_observation:unlinked', context: 'observation_context:fixture',
+        source_id: 'job/unlinked', address_shown: 'https://fixture.example/home' },
+    ], []]);
+    if (calls.length === 6) return sqlReply([[], []]);
+    throw new Error('Unexpected review inventory query');
+  } });
+  assert.equal(inventory.claimStanding.candidate, 0);
+  assert.equal(inventory.claimStanding.linkedEvidenceCount, 0);
+  assert.deepEqual(inventory.reviewQueue.candidateClaimIds,
+    [presence, feature, transition].sort());
+  assert.equal(inventory.reviewQueue.count, 3);
+  assert.equal(inventory.reviewQueue.scannedComplete, true);
+  assert.match(calls[1], /source = 'app_explorer'/);
+  assert.match(calls[2], /supported_by WHERE in IN/);
+  assert.match(calls[3], /ui_observation WHERE id IN/);
+});
