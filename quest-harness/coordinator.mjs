@@ -1111,7 +1111,13 @@ corroboration as unavailable; do not infer endpoint behavior from UI alone.`);
       coordinatorConversationId: root.id, runId: goal.id, inventories,
       browserReadiness, stopAssessment: assessCampaignStop(inventories) };
   } finally {
-    await harness.close(context);
+    try { await harness.close(context); }
+    finally {
+      // Pi's registry does not own the browser connections created lazily for
+      // delegated children. Dispose those bindings after child work is idle.
+      await Promise.allSettled([dynamic, idleDynamic, reviewerDynamic, caidoDynamic]
+        .filter(Boolean).map((extension) => extension.close?.()));
+    }
   }
 }
 
