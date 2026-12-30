@@ -226,6 +226,46 @@ test('blind reviewer reconstructs a two-state action and open blocker from the b
   } finally { await rm(fx.temp, { recursive: true, force: true }); }
 });
 
+test('a diagnostic-only ID has an explicit blocker trace without invented evidence', async () => {
+  const fx = await fixture();
+  const missingId = 'ui_observation:coverage_global_notifications';
+  try {
+    fx.handoff.inventory.gaps = { number: 1, sample: [] };
+    fx.handoff.inventory.gapDiagnostics = { number: 1,
+      byKind: [{ kind: 'unclassified occurrence', count: 1 }],
+      items: [{ key: 'gap_unexported', kind: 'unclassified occurrence', id: missingId,
+        reasonCode: 'occurrence_unclassified', disposition: 'evidence_processing',
+        reason: 'A reviewed semantic instance link is required',
+        wouldCloseIt: 'the state of a screen that it shows' }],
+      scannedComplete: true, pagesRead: 1, snapshotChanged: false };
+    const { fingerprintSha256: ignored, ...body } = fx.handoff;
+    fx.handoff.fingerprintSha256 = sha(Buffer.from(JSON.stringify(body)));
+    await createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
+      destination: fx.destination, domain: 'fixture.example' });
+    await rm(fx.root, { recursive: true });
+    const review = await verifyHandoffBundle(fx.destination);
+    const traced = traceBundleRecord(review, missingId);
+    assert.equal(traced.kind, 'gap_subject');
+    assert.equal(traced.status, 'unresolved');
+    assert.deepEqual(traced.evidence, []);
+    assert.deepEqual(traced.timeline, []);
+    assert.deepEqual(traced.linkedCases, []);
+    assert.deepEqual(traced.linkedClaims, []);
+    assert.equal(traced.relatedGaps[0].key, 'gap_unexported');
+    assert.equal(traced.relatedGaps[0].reasonCode, 'occurrence_unclassified');
+    assert.equal(traced.underlyingRecord.status, 'not_exported');
+    assert.equal(traced.underlyingRecord.captureStatus, 'unavailable');
+    assert.doesNotMatch(JSON.stringify(traced), /artifact:image|artifact:tree/);
+    const cliTrace = JSON.parse(execFileSync(process.execPath,
+      [fileURLToPath(new URL('../handoff-bundle.mjs', import.meta.url)),
+        'trace', '--bundle', fx.destination, '--id', missingId], { encoding: 'utf8' }));
+    assert.equal(cliTrace.underlyingRecord.status, 'not_exported');
+    assert.deepEqual(cliTrace.evidence, []);
+    assert.throws(() => traceBundleRecord(review, 'ui_observation:not_in_diagnostics'), /Unknown/);
+    assert.match(review.report, /gap-only trace/);
+  } finally { await rm(fx.temp, { recursive: true, force: true }); }
+});
+
 test('rejects foreign domain, changed bytes, unsafe path, and absent sidecar evidence boundaries', async () => {
   const fx = await fixture();
   try {
