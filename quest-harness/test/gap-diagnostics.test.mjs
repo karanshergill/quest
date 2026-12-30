@@ -91,6 +91,13 @@ test('summary requires a matching by-kind denominator and marks first-page trunc
   assert.equal(normalizeGap({ gap: 'unsupported statement',
     id: 'ui_state:one', would_close_it: 'secret' }, 0).wouldCloseIt,
   'evidence and a claim that covers the statement');
+  const checklist = normalizeGap({ gap: 'checklist item not met',
+    id: 'feature:one', item: 'Operations', state: 'missing' }, 0);
+  assert.equal(checklist.checklistItem, 'Operations');
+  assert.match(checklist.wouldCloseIt, /operations of the feature/);
+  assert.equal(normalizeGap({ gap: 'checklist item not met',
+    id: 'feature:one', item: 'private@example.com', state: 'undetermined' }, 1)
+    .checklistItem, null);
 });
 
 test('SurrealQL compact omits empty lists for a zero-gap scope', async () => {
