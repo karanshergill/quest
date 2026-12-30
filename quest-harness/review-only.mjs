@@ -14,6 +14,7 @@ import { createDynamicMapperExtension } from './mapper-dynamic.mjs';
 import { createClaimReviewerExtension } from './mapper-review.mjs';
 import { resolveDomainScope } from './mapper-bootstrap.mjs';
 import { createGoalInventoryExtension, readScopeInventory } from './scope-inventory.mjs';
+import { readScopedReviewCandidates } from './review-candidates.mjs';
 
 const INSTRUCTIONS = 'You are the Quest browser-free review coordinator. First call ' +
   'inspect_mapping_scope. Choose only eligible candidateClaimIds. Delegate bounded ' +
@@ -135,6 +136,7 @@ function assistantText(entry) {
 export async function runReviewGoal(config, {
   models, storage, resolveScope = resolveDomainScope,
   readInventory = readScopeInventory, readDecisions = priorDecisions,
+  readCandidates = readScopedReviewCandidates,
   readPriorities = proposedCaseClaimPriorities, reviewerExtensionsForJob,
 } = {}) {
   const goalInput = config.goal ?? { domains: config.domains };
@@ -159,9 +161,18 @@ export async function runReviewGoal(config, {
     const inventory = await readInventory({ ...config.surreal,
       applicationId: plan.applicationId, contextId: plan.contextId,
       scopeId: plan.scopeId, allowedOrigin: origin(domain) });
+    const candidateQueue = await readCandidates({ ...config.surreal,
+      applicationId: plan.applicationId, contextId: plan.contextId,
+      scopeId: plan.scopeId });
+    if (!candidateQueue?.scannedComplete ||
+        !Array.isArray(candidateQueue.candidateClaimIds) ||
+        candidateQueue.candidateClaimIds.some((claimId) => !CLAIM.test(claimId)) ||
+        new Set(candidateQueue.candidateClaimIds).size !== candidateQueue.candidateClaimIds.length) {
+      throw new Error('Scoped candidate review queue is incomplete or malformed');
+    }
     const decided = config.reviewRetryDecisions ? new Set() :
       await readDecisions(config.surreal, plan.applicationId, plan.scopeId);
-    const candidates = inventory.claimStanding?.candidateClaimIds ?? [];
+    const candidates = candidateQueue.candidateClaimIds;
     const priorities = await readPriorities(config.surreal,
       plan.applicationId, plan.scopeId, plan.contextId);
     if (!Array.isArray(priorities) || priorities.some((claimId) => !CLAIM.test(claimId))) {
@@ -171,8 +182,13 @@ export async function runReviewGoal(config, {
       new Set([...delegatedThisGoal, ...externallyExcluded]), priorities);
     const eligible = selected.eligible;
     return { ...inventory, claimStanding: { ...inventory.claimStanding,
-      candidateClaimIds: eligible },
+      basis: 'scoped waiting-review mapper claims; active count remains case-linked',
+      candidate: candidates.length, candidateClaimIds: eligible },
       reviewQueue: { eligible: eligible.length,
+        source: candidateQueue.source, scannedComplete: true,
+        waitingGapCount: candidateQueue.waitingGapCount,
+        unsupportedClaimCount: candidateQueue.unsupportedClaimCount,
+        unlinkedCandidateCount: candidateQueue.unlinkedCandidateCount,
         allEligibleCount: selected.allEligibleCount,
         priorityEligible: selected.priorityEligible.length,
         priorityClaimIds: selected.priorityEligible,
@@ -347,7 +363,7 @@ export async function runReviewSweep(config, {
     remainingEligible, deferredCandidateCount,
     dispatchedClaimIds: [...excluded].filter((claimId) =>
       !initiallyExcluded.has(claimId)).sort(),
-    scope: 'case-linked candidate claims; dispatch is not an acceptance decision' };
+    scope: 'scoped observed mapper candidate claims; dispatch is not an acceptance decision' };
 }
 
 async function main() {
