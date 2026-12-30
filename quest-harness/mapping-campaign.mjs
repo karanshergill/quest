@@ -30,11 +30,20 @@ export function structuralSignature(inventories) {
     stateFingerprint: inventory.frontier?.stateFingerprint ?? null,
     states: (inventory.frontier?.states ?? []).map((item) => item.key).sort(),
     activeClaims: inventory.claimStanding?.active ?? 0,
-    gaps: inventory.gaps?.number ?? null,
-    gapsByKind: (inventory.gaps?.byKind ?? []).map((item) => [item.kind, item.count]),
     integrityProblems: inventory.checkMap?.number ?? null,
     controlRoutes: inventory.frontier?.controls?.routeCount ?? 0,
   })).sort((a, b) => a.domain.localeCompare(b.domain)));
+}
+
+/** Net gap closure is useful progress; opening or reclassifying gaps is not. */
+function knownGapTotal(inventories) {
+  let total = 0;
+  for (const { inventory } of inventories) {
+    const value = inventory.gaps?.number;
+    if (!Number.isInteger(value) || value < 0) return null;
+    total += value;
+  }
+  return total;
 }
 
 /** A bounded signal for useful evidence and action effort within existing cases. */
@@ -165,6 +174,7 @@ export async function runMappingCampaign(config, {
   let consecutiveControlFocusMisses = 0;
   let inventories = await runPhase(0, 'inventory', readInventories);
   let signature = structuralSignature(inventories);
+  let previousGapTotal = knownGapTotal(inventories);
   let effort = evidenceEffortSignature(inventories);
   let idle = 0;
   let previouslyDecidedReviews = 0;
@@ -176,6 +186,7 @@ export async function runMappingCampaign(config, {
       mappingRunId: null, claimReviewStatus: 'not_run',
       endpointClosureStatus: 'not_run', splitReviewStatus: 'not_run', proposalStatus: 'not_run',
       caseReviewStatus: 'not_run', structuralProgress: false,
+      gapCountChange: null, gapClosureProgress: false,
       evidenceEffortProgress: false, reviewQueueProgress: false,
       controlFocusRequested: false, newObservations: 0, newRecordedActions: 0,
       controlFollowupBlocker: null };
@@ -369,12 +380,18 @@ export async function runMappingCampaign(config, {
       break;
     }
     const current = structuralSignature(inventories);
+    const currentGapTotal = knownGapTotal(inventories);
     const currentEffort = evidenceEffortSignature(inventories);
-    round.structuralProgress = current !== signature;
+    if (previousGapTotal !== null && currentGapTotal !== null) {
+      round.gapCountChange = currentGapTotal - previousGapTotal;
+      round.gapClosureProgress = round.gapCountChange < 0;
+    }
+    round.structuralProgress = current !== signature || round.gapClosureProgress;
     round.evidenceEffortProgress = currentEffort !== effort;
     idle = round.structuralProgress || round.evidenceEffortProgress ||
       round.reviewQueueProgress ? 0 : idle + 1;
     signature = current;
+    previousGapTotal = currentGapTotal;
     effort = currentEffort;
     rounds.push(round);
     stopAssessment = assessCampaignStop(inventories);
