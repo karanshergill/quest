@@ -37,7 +37,7 @@ test('inventory counts only claims supporting evidence linked to its scoped case
         observed_context: 'observation_context:fixture', evidence_refs: ['ui_observation:entry'] },
       { id: 'coverage_case:second', source_id: 'second.route', area: 'Second', label: 'Second page',
         context: 'identity unknown', status: 'unvisited', evidence_refs: [] }],
-      { db_ready: false, total: 2 }, { number: 1, gaps: [{ gap: 'missing active support', id: 'ui_state:entry' }] },
+      { db_ready: false, total: 2 }, { number: 1, by_kind: [{ gap: 'unclassified occurrence', number: 1 }], gaps: [{ gap: 'unclassified occurrence', id: 'ui_observation:entry' }] },
       { number: 0, rules_checked: 14 },
     ]);
     if (statements.length === 3) return sqlReply([[
@@ -63,6 +63,8 @@ test('inventory counts only claims supporting evidence linked to its scoped case
     unvisited: 1, blocked: 0, excluded: 0, superseded: 0 });
   assert.equal(inventory.checkMap.number, 0);
   assert.equal(inventory.gaps.number, 1);
+  assert.deepEqual(inventory.gaps.byKind, [{ kind: 'unclassified occurrence', count: 1 }]);
+  assert.equal(inventory.gaps.scannedComplete, true);
   assert.equal(inventory.claimStanding.candidate, 1);
   assert.equal(inventory.claimStanding.active, 0);
   assert.equal(inventory.claimStanding.linkedEvidenceCount, 1);
@@ -90,7 +92,7 @@ test('frontier includes only the declared origin and strips arbitrary URL values
         [{ id: 'observation_context:fixture', application: 'application:fixture' }],
       ]);
       if (calls === 2) return sqlReply([[], { db_ready: false, total: 0 },
-        { number: 0, gaps: [] }, { number: 0, rules_checked: 1 }]);
+        { number: 0, by_kind: [], gaps: [] }, { number: 0, rules_checked: 1 }]);
       if (calls === 3) return sqlReply([
         [{ id: 'ui_observation:one', context: 'observation_context:fixture', source_id: 'job/one',
           address_shown: 'https://fixture.example/profile/jane-doe?tab=availability&email=a@example.com' },
@@ -131,7 +133,7 @@ test('integrity leads expose only scoped record IDs and observed safe focus keys
         [{ id: 'observation_context:fixture', application: 'application:fixture' }],
       ]);
       if (calls.length === 2) return sqlReply([
-        [], { db_ready: false, total: 0 }, { number: 0, gaps: [] },
+        [], { db_ready: false, total: 0 }, { number: 0, by_kind: [], gaps: [] },
         { number: 2, rules_checked: 51, problems: [
           { rule: 'value without claim', id: 'ui_state:map_target',
             record: 'ui-state:alice@example.com', problem: 'No claim covers private details' },
@@ -167,3 +169,4 @@ test('integrity leads expose only scoped record IDs and observed safe focus keys
   const sanitized = JSON.stringify(inventory.checkMap);
   assert.doesNotMatch(sanitized, /alice@example|jane-doe|private details|DROP|else\.example/);
 });
+
