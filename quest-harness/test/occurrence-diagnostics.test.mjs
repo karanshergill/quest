@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { classifyOccurrence } from '../occurrence-diagnostics.mjs';
+
+const UI = 'ui_observation:map_a';
+const NETWORK = 'interaction_occurrence:net_a';
+const LINK = 'instance_of:map_a';
+const STATE = 'ui_state:map_a';
+const CLAIM = 'claim:map_presence_aaaaaaaaaaaaaaaaaaaaaaaa';
+
+function facts(record, {
+  edge = null, stateParent = 'screen:home', claim = null, supports = true,
+  capture = true, endpoint = 'endpoint:api', origin = 'normal',
+} = {}) {
+  return {
+    occurrences: new Map([[record, record.startsWith('ui_observation:') ?
+      { id: record } : { id: record, origin, endpoint }]]),
+    captures: new Map(capture ? [[record, [{ in: record, out: 'artifact:capture' }]]] : []),
+    edges: new Map(edge ? [[record, [{ id: LINK, in: record, out: edge }]]] : []),
+    states: new Map([[STATE, { id: STATE, parent: stateParent }]]),
+    coverage: new Map(claim ? [[LINK, [{ in: CLAIM, out: LINK }]]] : []),
+    claims: new Map(claim ? [[CLAIM, { id: CLAIM, standing: claim,
+      source: 'app_explorer', basis: 'observed' }]] : []),
+    support: new Map(supports ? [[CLAIM, [{ in: CLAIM, out: record }]]] : []),
+  };
+}
+
+test('candidate mapper presence waits for independent review', () => {
+  const item = classifyOccurrence(UI, facts(UI, { edge: STATE, claim: 'candidate' }));
+  assert.equal(item.reasonCode, 'presence_review_pending');
+  assert.deepEqual(item.candidateClaimIds, [CLAIM]);
+});
+
+test('a candidate without direct support is not called review ready', () => {
+  const item = classifyOccurrence(UI, facts(UI, {
+    edge: STATE, claim: 'candidate', supports: false,
+  }));
+  assert.equal(item.reasonCode, 'candidate_support_incomplete');
+});
+
+test('a state of an area does not resolve a screen-level page gap', () => {
+  const item = classifyOccurrence(UI, facts(UI, {
+    edge: STATE, stateParent: 'area:menu', claim: 'candidate',
+  }));
+  assert.equal(item.reasonCode, 'screen_level_classification_missing');
+});
+
+test('captured pages with no semantic link need classification', () => {
+  const item = classifyOccurrence(UI, facts(UI));
+  assert.equal(item.reasonCode, 'ui_classification_missing');
+});
+
+test('capture references are required before semantic review', () => {
+  const item = classifyOccurrence(UI, facts(UI, {
+    edge: STATE, claim: 'candidate', capture: false,
+  }));
+  assert.equal(item.reasonCode, 'capture_missing');
+});
+
+test('network endpoint is not proof of an operation or event', () => {
+  const item = classifyOccurrence(NETWORK, facts(NETWORK));
+  assert.equal(item.reasonCode, 'operation_or_event_unverified');
+});
+
+test('unknown network origin remains a provenance blocker', () => {
+  const item = classifyOccurrence(NETWORK, facts(NETWORK, { origin: 'unknown' }));
+  assert.equal(item.reasonCode, 'network_origin_unverified');
+});
+
+test('active claim still reported by gap view needs context reconciliation', () => {
+  const item = classifyOccurrence(UI, facts(UI, { edge: STATE, claim: 'active' }));
+  assert.equal(item.reasonCode, 'accepted_link_not_certain');
+});
+
+test('an unclaimed imported link still reported by gap view is inconsistent', () => {
+  const item = classifyOccurrence(UI, facts(UI, { edge: STATE }));
+  assert.equal(item.reasonCode, 'uncovered_link_inconsistent');
+});
