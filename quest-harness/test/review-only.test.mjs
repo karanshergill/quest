@@ -182,4 +182,10 @@ test('review sweep stops on repeated idle and rejects an invalid dispatch ledger
     status: 'done', reviewsDelegated: 1, delegatedClaimIds: ['claim:other'],
     inventories: [{ inventory: { reviewQueue: { eligible: 2 } } }],
   }) }), /invalid dispatch ledger/);
+  const repeated = 'claim:map_presence_' + 'a'.repeat(24);
+  await assert.rejects(() => runReviewSweep({ reviewExcludedClaimIds: [repeated] }, {
+    runGoal: async () => ({ status: 'done', reviewsDelegated: 1,
+      delegatedClaimIds: [repeated],
+      inventories: [{ inventory: { reviewQueue: { eligible: 1 } } }] }),
+  }), /invalid dispatch ledger/);
 });
