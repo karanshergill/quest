@@ -181,9 +181,11 @@ export function createBrowserExtension(config) {
   const verifyIdle = defineTool({
     name: 'verify_idle_page',
     description: 'In the same open scoped page, compare a verified prior capture to the live view, observe five seconds without page activity, and recapture the same URL, accessibility tree and screenshot. A stable proof is local evidence only; record and review the new presence before confirming at-rest in SurrealDB.',
-    parameters: obj({ idleId: str(), beforeSourceId: str(), afterSourceId: str(), url: str() }),
+    parameters: obj({ sourceJobId: str(), idleId: str(), beforeSourceId: str(), afterSourceId: str(), url: str() }),
     replay: 'safe',
-    execute: async ({ idleId, beforeSourceId, afterSourceId, url }) => {
+    execute: async ({ sourceJobId, idleId, beforeSourceId, afterSourceId, url }) => {
+      if (!SOURCE_ID.test(sourceJobId ?? '')) throw new Error('A stable source job ID is required');
+      if (config.jobId && sourceJobId !== config.jobId) throw new Error('Source job ID differs from this browser job');
       for (const id of [idleId, beforeSourceId, afterSourceId]) {
         if (!SOURCE_ID.test(id)) throw new Error('Idle and capture IDs must be short stable identifiers');
       }
@@ -203,7 +205,7 @@ export function createBrowserExtension(config) {
       if (existingBytes) {
         const proof = JSON.parse(existingBytes.toString('utf8'));
         const after = await verifyExisting(afterPath, afterSourceId, allowedOrigins, root);
-        if (!after || proof.idleId !== idleId || proof.beforeSourceId !== beforeSourceId ||
+        if (!after || proof.sourceJobId !== sourceJobId || proof.idleId !== idleId || proof.beforeSourceId !== beforeSourceId ||
             proof.afterSourceId !== afterSourceId || proof.url !== before.url ||
             proof.beforeSnapshotSha256 !== before.snapshotSha256 ||
             proof.afterSnapshotSha256 !== after.snapshotSha256 ||
@@ -309,7 +311,7 @@ export function createBrowserExtension(config) {
         const afterBytes = Buffer.from(JSON.stringify(after, null, 2) + '\n');
         await writeExclusive(afterPath, afterBytes);
         const proof = {
-          idleId, beforeSourceId, afterSourceId, url: before.url,
+          sourceJobId, idleId, beforeSourceId, afterSourceId, url: before.url,
           startedAt: new Date(start).toISOString(), afterCapturedAt: capturedAt,
           unchangedForMs, requestOpen: false, domMutations: 0, userEvents: 0,
           beforeSnapshotSha256: before.snapshotSha256,
