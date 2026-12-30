@@ -46,6 +46,7 @@ async function priorDecisions(config, applicationId, scopeId) {
 }
 
 const CLAIM = /^claim:map_(?:presence|transition)_[a-f0-9]{24}$/;
+const MAX_EXCLUSIONS = 2000;
 const CASE = /^coverage_case:[a-z][a-z0-9_]{0,79}$/;
 const CONTRACT = /^quest_case_contract:[a-z][a-z0-9_]{0,79}$/;
 
@@ -149,7 +150,7 @@ export async function runReviewGoal(config, {
     allowedOrigins: [origin(domain)] }, domain);
   await Promise.all(scoped.domains.map(resolve));
   const externallyExcluded = new Set(config.reviewExcludedClaimIds ?? []);
-  if (externallyExcluded.size > 100 || [...externallyExcluded].some((claimId) => !CLAIM.test(claimId))) {
+  if (externallyExcluded.size > MAX_EXCLUSIONS || [...externallyExcluded].some((claimId) => !CLAIM.test(claimId))) {
     throw new Error('Invalid bounded review exclusion IDs');
   }
   let delegatedThisGoal = new Set();
@@ -300,7 +301,7 @@ export async function runReviewSweep(config, {
     throw new Error('maxGoals must be an integer from 1 to 20');
   }
   const excluded = new Set(config.reviewExcludedClaimIds ?? []);
-  if (excluded.size > 100 || [...excluded].some((claimId) => !CLAIM.test(claimId))) {
+  if (excluded.size > MAX_EXCLUSIONS || [...excluded].some((claimId) => !CLAIM.test(claimId))) {
     throw new Error('Invalid bounded review exclusion IDs');
   }
   const goals = [];
@@ -331,8 +332,8 @@ export async function runReviewSweep(config, {
     idle = claimIds.length ? 0 : idle + 1;
     if (idle >= 2) { status = 'stalled'; break; }
   }
-  return { status, goals, delegatedUnique: excluded.size,
-    remainingEligible, deferredClaimIds: [...excluded].sort(),
+  return { status, goals, dispatchesUnique: goals.reduce((n, goal) => n + goal.reviewsDelegated, 0),
+    remainingEligible, dispatchedClaimIds: [...excluded].sort(),
     scope: 'case-linked candidate claims; dispatch is not an acceptance decision' };
 }
 
