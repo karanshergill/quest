@@ -129,7 +129,7 @@ test('campaign reports an interrupted Pi goal without calling reviewers', async 
 });
 
 
-test('campaign counts case-linked evidence and performed action effort without false structural novelty', async () => {
+test('distinct attempted controls count as effort while repeat captures cannot extend the campaign', async () => {
   let mapped = 0;
   let current = inventory('observed_unmapped', 0);
   const baseline = evidenceEffortSignature([current]);
@@ -143,6 +143,15 @@ test('campaign counts case-linked evidence and performed action effort without f
         current.inventory.cases[0].evidenceCount = 2;
         current.inventory.frontier.linkedInteractions = 1;
         current.inventory.frontier.interactionsTotal = 1;
+        current.inventory.frontier.controls = {
+          routeCount: 1, attemptedVerifiedControlCount: 1,
+          routes: [{ key: '/', controlCount: 1,
+            controls: [{ key: 'open', attemptedReceiptCount: 1 }] }],
+        };
+      } else {
+        current.inventory.cases[0].evidenceCount++;
+        current.inventory.frontier.linkedInteractions++;
+        current.inventory.frontier.interactionsTotal++;
       }
       return { status: 'done', inventories: [current] };
     },
@@ -154,6 +163,36 @@ test('campaign counts case-linked evidence and performed action effort without f
   assert.equal(result.rounds[0].structuralProgress, false);
   assert.equal(result.rounds[0].evidenceEffortProgress, true);
   assert.equal(result.rounds[1].evidenceEffortProgress, false);
+});
+
+test('raw captures and ambiguous receipts do not change the distinct effort signature', () => {
+  const first = inventory('observed_unmapped', 0);
+  const second = structuredClone(first);
+  second.inventory.cases[0].evidenceCount = 17;
+  second.inventory.frontier.linkedObservations = 10;
+  second.inventory.frontier.linkedInteractions = 10;
+  second.inventory.frontier.interactionsTotal = 20;
+  second.inventory.frontier.controls.ambiguousInteractionCount = 8;
+  assert.equal(evidenceEffortSignature([first]), evidenceEffortSignature([second]));
+});
+
+test('campaign records a safe closure error code without exposing query details', async () => {
+  const current = inventory('observed_unmapped', 0);
+  const progress = [];
+  const result = await runMappingCampaign({ ...config,
+    campaignEndpointClosure: true, campaignReview: false }, {
+    map: async () => ({ status: 'done', inventories: [current] }),
+    endpointClosure: async () => {
+      throw new Error('Scoped endpoint queue exceeds bounded pass');
+    },
+    readInventories: async () => [current],
+    onProgress: (event) => progress.push(event),
+  });
+  assert.equal(result.status, 'endpoint_closure_error');
+  assert.equal(result.rounds[0].errorCode, 'endpoint_queue_capacity');
+  assert.equal(progress.find((item) => item.phase === 'endpoint_closure' &&
+    item.status === 'error')?.errorCode, 'endpoint_queue_capacity');
+  assert.equal(JSON.stringify(progress).includes('Scoped endpoint queue'), false);
 });
 
 test('interrupted mapper refreshes inventory after partial database writes', async () => {
@@ -404,3 +443,4 @@ test('verified net gap closure permits another bounded campaign round', async ()
   assert.equal(result.rounds[0].structuralProgress, true);
   assert.equal(result.rounds[1].structuralProgress, false);
 });
+
