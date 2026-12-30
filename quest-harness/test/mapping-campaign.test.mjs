@@ -228,3 +228,25 @@ test('new inconclusive review decisions still advance a bounded review backlog',
   assert.equal(result.status, 'budget_exhausted');
 });
 
+
+
+test('campaign progress reports only bounded phase and round status', async () => {
+  const events = [];
+  const current = inventory();
+  await runMappingCampaign({ ...config, maxMappingRounds: 1,
+    campaignReview: false, campaignCaseReview: false }, {
+    map: async () => ({ status: 'done', inventories: [current] }),
+    readInventories: async () => [current],
+    onProgress: (event) => events.push(event),
+  });
+  assert.deepEqual(events.slice(0, 4), [
+    { round: 0, phase: 'inventory', status: 'started' },
+    { round: 0, phase: 'inventory', status: 'done' },
+    { round: 1, phase: 'round', status: 'started' },
+    { round: 1, phase: 'mapping', status: 'started' },
+  ]);
+  assert.equal(events.at(-1).phase, 'campaign');
+  for (const event of events) {
+    assert.deepEqual(Object.keys(event).sort(), ['phase', 'round', 'status']);
+  }
+});
