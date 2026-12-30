@@ -4,7 +4,9 @@ import path from 'node:path';
 import { deriveScopedFrontierFromRows, readPagedScopedEvidence } from './control-frontier-cli.mjs';
 import { summarizeGapReport } from './gap-diagnostics.mjs';
 export { readGapDiagnostics } from './gap-diagnostics.mjs';
-import { obj } from '@earendil-works/pi-schema';
+import { readPendingIdleProofs } from './pending-idle-proofs.mjs';
+export { readPendingIdleProofs } from './pending-idle-proofs.mjs';
+import { obj, str } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
@@ -323,7 +325,10 @@ export async function readScopeInventory(rawConfig) {
       claimStanding: { basis: 'claims supporting inventoried case evidence', active: 0,
         candidate: 0, disputed: 0, withdrawn: 0, other: 0, linkedEvidenceCount: 0,
         candidateClaimIds: [] },
-      frontier: emptyFrontier() };
+       frontier: emptyFrontier(),
+       pendingIdleProofs: { count: 0, sample: [], more: false,
+         scannedComplete: false, truncationReason: 'scope_not_bootstrapped',
+         verificationFailures: { count: 0, byReason: {} }, notReady: {} } };
   }
   const [caseRows, coverage, gaps, check] = await sql(config, [
     `SELECT id, source_id, area, label, context, status, observed_context, derived_from, superseded_by, contract_ref, evidence_refs FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id LIMIT 1001`,
@@ -373,6 +378,11 @@ export async function readScopeInventory(rawConfig) {
     claimStanding[['active', 'candidate', 'disputed', 'withdrawn'].includes(standing) ? standing : 'other']++;
   }
   const frontier = await readFrontier(config, context, activeCaseRows, evidenceIds);
+  const pending = config.allowedOrigin && path.isAbsolute(config.evidenceRoot ?? '') ?
+    await readPendingIdleProofs(config) :
+    { count: 0, items: [], scannedComplete: false,
+      truncationReason: 'evidence_root_or_origin_missing',
+      verificationFailures: { count: 0, byReason: {} }, notReady: {} };
   const coverageReport = first(coverage);
   const gapReport = first(gaps);
   const checkReport = first(check);
@@ -393,6 +403,12 @@ export async function readScopeInventory(rawConfig) {
       rulesChecked: typeof checkReport?.rules_checked === 'number' ? checkReport.rules_checked : null,
       ...integrity },
     claimStanding, frontier,
+    pendingIdleProofs: { count: pending.count,
+      sample: pending.items.slice(0, 10), more: pending.items.length > 10,
+      scannedComplete: pending.scannedComplete,
+      truncationReason: pending.truncationReason,
+      verificationFailures: pending.verificationFailures,
+      notReady: pending.notReady },
   };
 }
 
@@ -407,11 +423,12 @@ export function createScopeInventoryExtension(config, { reader = readScopeInvent
 }
 
 /** The root sees every exact domain's inventory, even when one needs bootstrap. */
-export function createGoalInventoryExtension(domains, readDomainInventory) {
+export function createGoalInventoryExtension(domains, readDomainInventory,
+  { pendingReader = null } = {}) {
   if (!Array.isArray(domains) || !domains.length || typeof readDomainInventory !== 'function') {
     throw new Error('Domains and a read-only inventory reader are required');
   }
-  return defineExtension({ name: 'quest-goal-inventory', tools: [defineTool({
+  const tools = [defineTool({
     name: 'inspect_mapping_scope',
     description: 'Read all declared domains, their independent case inventories, evidence counts, gaps and integrity. Read-only; inspect after each mapper delegation.',
     parameters: obj({}), replay: 'safe',
@@ -420,6 +437,45 @@ export function createGoalInventoryExtension(domains, readDomainInventory) {
         domain, inventory: await readDomainInventory(domain),
       }))),
     }) }] }),
-  })] });
+  })];
+  if (pendingReader) tools.push(defineTool({
+    name: 'inspect_pending_idle_proofs', replay: 'safe',
+    description: 'Page verified, independently reviewed idle proof packages for the exact domain. Read-only; each package still needs browser-free DB confirmation.',
+    parameters: obj({ domain: str(), pageToken: str() }),
+    execute: async ({ domain, pageToken }) => {
+      if (!domains.includes(domain)) throw new Error('Domain is outside the exact goal');
+      if (pageToken !== 'start' &&
+          (typeof pageToken !== 'string' || pageToken.length > 300 ||
+            !/^[A-Za-z0-9_-]+$/.test(pageToken))) throw new Error('Invalid idle proof cursor');
+      const queue = await pendingReader(domain);
+      if (!queue.scannedComplete) return { output: [{ type: 'text', text: JSON.stringify({
+        status: 'source_incomplete', domain, truncationReason: queue.truncationReason,
+        verificationFailures: queue.verificationFailures }) }] };
+      const fingerprint = createHash('sha256').update(JSON.stringify(queue.items.map((item) =>
+        [item.sourceJobId, item.idleId, item.idleProofSha256]))).digest('hex');
+      let from = 0;
+      if (pageToken !== 'start') {
+        let cursor;
+        try { cursor = JSON.parse(Buffer.from(pageToken, 'base64url').toString('utf8')); }
+        catch { throw new Error('Invalid idle proof cursor'); }
+        if (!Number.isInteger(cursor?.from) || cursor.from < 0 ||
+            cursor.from > queue.count || !/^[a-f0-9]{64}$/.test(cursor.fingerprint ?? '')) {
+          throw new Error('Invalid idle proof cursor');
+        }
+        if (cursor.fingerprint !== fingerprint) return { output: [{ type: 'text',
+          text: JSON.stringify({ status: 'queue_changed', domain, restartCursor: 'start' }) }] };
+        from = cursor.from;
+      }
+      const items = queue.items.slice(from, from + 10);
+      const nextCursor = from + items.length < queue.count ?
+        Buffer.from(JSON.stringify({ from: from + items.length, fingerprint }))
+          .toString('base64url') : null;
+      return { output: [{ type: 'text', text: JSON.stringify({
+        status: 'pending_verified_proofs', domain, count: queue.count,
+        returned: items.length, items, nextCursor,
+        verificationFailures: queue.verificationFailures, notReady: queue.notReady }) }] };
+    },
+  }));
+  return defineExtension({ name: 'quest-goal-inventory', tools });
 }
 
