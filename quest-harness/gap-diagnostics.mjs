@@ -108,6 +108,7 @@ async function query(config, statement) {
 }
 
 function kindCounts(report) {
+  if (report?.number === 0 && report.by_kind === undefined) return [];
   if (!Array.isArray(report?.by_kind)) throw new Error('Gap kind counts are missing');
   const seen = new Set();
   return report.by_kind.map((row) => {
@@ -141,12 +142,15 @@ export function normalizeGap(gap, index) {
 export function summarizeGapReport(report, sampleLimit = 20) {
   positiveInteger(sampleLimit, 'sampleLimit', 100);
   if (!Number.isInteger(report?.number) || report.number < 0 ||
-      !Array.isArray(report.gaps)) throw new Error('Scoped gap summary is malformed');
+      !Array.isArray(report.gaps ?? (report.number === 0 ? [] : null))) {
+    throw new Error('Scoped gap summary is malformed');
+  }
+  const rows = report.gaps ?? [];
   const byKind = kindCounts(report);
   if (byKind.reduce((sum, row) => sum + row.count, 0) !== report.number) {
     throw new Error('Gap kind counts disagree with the total');
   }
-  const sample = report.gaps.slice(0, sampleLimit).map((gap, i) => normalizeGap(gap, i));
+  const sample = rows.slice(0, sampleLimit).map((gap, i) => normalizeGap(gap, i));
   const more = Boolean(report.more?.gaps);
   if (!more && sample.length !== report.number) throw new Error('Gap page omitted records');
   return { number: report.number, byKind, sample, more,
@@ -181,9 +185,11 @@ export async function readGapDiagnostics(rawConfig, {
       'RETURN fn::list_mapping_gaps(' + application + ', NONE, ' + request + ');');
     pagesRead++;
     if (!Number.isInteger(report.number) || report.number < 0 ||
-        !Array.isArray(report.gaps) || report.limited) {
+        !Array.isArray(report.gaps ?? (report.number === 0 ? [] : null)) ||
+        report.limited) {
       throw new Error('Scoped gap page was malformed or limited');
     }
+    const rows = report.gaps ?? [];
     if (number === null) {
       number = report.number;
       byKind = kindCounts(report);
@@ -196,15 +202,15 @@ export async function readGapDiagnostics(rawConfig, {
     if (report.changed_since) {
       snapshotChanged = true; truncationReason = 'gap_view_changed'; break;
     }
-    if (report.gaps.length > pageSize || items.length + report.gaps.length > maxItems) {
+    if (rows.length > pageSize || items.length + rows.length > maxItems) {
       throw new Error('Scoped gap page exceeded its declared budget');
     }
-    for (const gap of report.gaps) items.push(normalizeGap(gap, items.length));
+    for (const gap of rows) items.push(normalizeGap(gap, items.length));
     const next = report.more?.gaps;
     if (!next) break;
     if (!Number.isInteger(next.from) || next.from !== items.length ||
         !Number.isInteger(next.total) || next.total !== number ||
-        !STAMP.test(next.list ?? '') || !report.gaps.length) {
+        !STAMP.test(next.list ?? '') || !rows.length) {
       throw new Error('Scoped gap continuation is malformed');
     }
     if (items.length >= maxItems) {
