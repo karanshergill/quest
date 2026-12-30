@@ -17,7 +17,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createBrowserExtension } from "./mapper-browser.mjs";
-import { createInterceptorBrowserExtension } from "./mapper-interceptor.mjs";
+import { createInterceptorBrowserExtension, inspectInterceptorReadiness,
+  BrowserReadinessError } from "./mapper-interceptor.mjs";
 import { createMapperExtension } from "./mapper-db.mjs";
 import { createFeatureProposalExtension } from "./mapper-feature.mjs";
 import { createTransitionExtension } from "./mapper-transition.mjs";
@@ -849,10 +850,19 @@ export async function runMappingGoal(config, {
   models, storage, resolveScope = resolveDomainScope,
   readInventory = readScopeInventory, mapperExtensionsForJob,
   reviewerExtensionsForJob, caidoExtensionsForJob, idleExtensionsForJob,
+  browserPreflight = inspectInterceptorReadiness,
 } = {}) {
   const context = BACKGROUND_CONTEXT;
   const goalInput = config.goal ?? { domains: config.domains };
   const scoped = validateGoal(goalInput, config.browser);
+  const interceptor = config.browser?.interceptor ??
+    (config.browser?.launch || config.browser?.cdpUrl ? undefined : {});
+  const browserReadiness = interceptor
+    ? await browserPreflight({ ...config.browser, interceptor,
+      allowedOrigins: scoped.origins }) : null;
+  if (browserReadiness?.status === 'blocked') {
+    throw new BrowserReadinessError(browserReadiness);
+  }
   const providerModels = models ?? await ModelRuntime.create();
   const mapperModel = config.model ?? { provider: 'openai-codex', modelId: process.env.QUEST_MODEL_ID };
   if (!mapperModel?.provider || !mapperModel?.modelId) throw new Error('A model is required');
@@ -1054,7 +1064,7 @@ corroboration as unavailable; do not infer endpoint behavior from UI alone.`);
     }
     return { status: settled.status, answer,
       coordinatorConversationId: root.id, runId: goal.id, inventories,
-      stopAssessment: assessCampaignStop(inventories) };
+      browserReadiness, stopAssessment: assessCampaignStop(inventories) };
   } finally {
     await harness.close(context);
   }
