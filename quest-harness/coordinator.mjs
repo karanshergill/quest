@@ -123,11 +123,12 @@ separately from accepted claims and case status. The machine stop assessment
 distinguishes current-context mapper leads, reviewer backlog, other map work,
 and incomplete source windows. If it is not exhausted, report the finite
 reason per remaining category rather than asserting a completed map.
-Once mapping reaches a safe stopping
-point, choose candidateClaimIds from the inspected scope for independent
-review, up to the review budget. A separate browser-free review sweep can include
-direct observed candidates not yet linked to a coverage case. After each review, inspect the scope again. A failed
-or inconclusive review remains candidate; do not retry it in this goal. Report
+Interleave bounded independent reviews with mapping when accepted presence or
+navigation claims can unlock case reconciliation, feature placement, or verified
+idle confirmation. Choose reviewQueue.candidateClaimIds from the inspected scope.
+This queue includes direct observed candidates not yet linked to a coverage case;
+it does not accept them. After each review, inspect the scope again. A failed or
+inconclusive review remains candidate; do not retry it in this goal. Report
 accepted and remaining candidates.
 When observed_unmapped cases remain, call inspect_case_followups once for each
 domain. This exact read-only queue distinguishes proposals, independent claim and
@@ -706,11 +707,11 @@ export function createGoalReviewerCoordinatorExtension({
     replay: 'safe',
     execute: async (args, api, context) => {
       if (!goal.domains.includes(args.domain)) throw new Error('Domain is outside the declared goal');
-      if (!/^claim:map_(?:presence|transition)_[a-f0-9]{24}$/.test(args.claimId)) {
+      if (!/^claim:map_(?:presence|transition|feature)_[a-f0-9]{24}$/.test(args.claimId)) {
         throw new Error('Only narrow mapper claims can be reviewed');
       }
       const inventory = await inventoryReader(args.domain);
-      if (!(inventory.claimStanding?.candidateClaimIds ?? []).includes(args.claimId)) {
+      if (!(inventory.reviewQueue?.candidateClaimIds ?? inventory.claimStanding?.candidateClaimIds ?? []).includes(args.claimId)) {
         throw new Error('Claim is not a candidate in the current scoped review queue');
       }
       const scope = scopeForDomain ? await scopeForDomain(args.domain) : goal.scope;
