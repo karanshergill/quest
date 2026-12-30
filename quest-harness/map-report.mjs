@@ -299,6 +299,7 @@ export function renderMapReport(raw) {
         source(item.disposition ?? 'unknown'), safeNote(item.wouldCloseIt), safeNote(item.reason)])),
     completeGapIndex ? 'The diagnostic table includes every gap returned by the scoped reader.' :
       'Gap diagnostic index is incomplete or absent. The table may show only a sample.', '',
+    'For a gap that names an observation, interaction, case, or claim record, run `node handoff-bundle.mjs trace --bundle /private/review.bundle.gz --id RECORD:ID` with that exact record ID to find its captures, linked records, and matching gap reason. Other gap subjects can be inspected through the graph and case diagnostics.', '',
     ...table(['Proxy audit', 'Value'], [
       ['Status', source(network.status ?? 'unknown')],
       ['Verified metadata artifacts', String(count(network.verifiedArtifacts))],
@@ -329,3 +330,4 @@ async function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => { process.stderr.write(`Quest map report: ${error.message}\n`); process.exitCode = 1; });
 }
+
