@@ -195,11 +195,28 @@ test('blind reviewer reconstructs a two-state action and open blocker from the b
     assert.equal(trace.blockerCertificate.contractReview.scannedComplete, false);
     assert.equal(bundleGapDiagnostics(review).indexed, 1);
     assert.equal(bundleGapDiagnostics(review).items[0].id, 'interaction_occurrence:next');
+    const actionTrace = traceBundleRecord(review, 'interaction_occurrence:next');
+    assert.equal(actionTrace.kind, 'interaction');
+    assert.equal(actionTrace.evidence[0].captures[0].artifactId, 'artifact:receipt');
+    assert.deepEqual(actionTrace.evidence[0].endpoints.map((item) => item.routeKey),
+      ['/home', '/details']);
+    assert.equal(actionTrace.evidence[0].endpoints[1].captures[1].artifactId, 'artifact:tree2');
+    assert.deepEqual(actionTrace.linkedCases.map((item) => item.id), ['coverage_case:entry']);
+    assert.equal(actionTrace.relatedGaps[0].reasonCode, 'review_pending');
+    const observationTrace = traceBundleRecord(review, 'ui_observation:first');
+    assert.equal(observationTrace.kind, 'observation');
+    assert.equal(observationTrace.evidence[0].captures[1].artifactId, 'artifact:tree');
+    assert.deepEqual(observationTrace.linkedClaims.map((item) => item.id), ['claim:presence']);
+    assert.deepEqual(observationTrace.linkedCases.map((item) => item.id), ['coverage_case:entry']);
     const cliGaps = JSON.parse(execFileSync(process.execPath,
       [fileURLToPath(new URL('../handoff-bundle.mjs', import.meta.url)),
         'gaps', '--bundle', fx.destination], { encoding: 'utf8' }));
     assert.equal(cliGaps.indexed, 1);
     assert.equal(cliGaps.items[0].id, 'interaction_occurrence:next');
+    const cliTrace = JSON.parse(execFileSync(process.execPath,
+      [fileURLToPath(new URL('../handoff-bundle.mjs', import.meta.url)),
+        'trace', '--bundle', fx.destination, '--id', cliGaps.items[0].id], { encoding: 'utf8' }));
+    assert.equal(cliTrace.relatedGaps[0].key, 'gap_next');
     assert.match(review.report, /unclassified occurrence/);
     assert.equal(trace.boundaries.identity, 'unknown unless independently verified');
     assert.deepEqual(bundleRecordIndex(review).cases[0].routes, ['/details', '/home']);
@@ -334,3 +351,4 @@ test('offline control index covers controls beyond preview and separates attempt
     await assert.rejects(verifyHandoffBundle(tampered), /Offline control index disagrees/);
   } finally { await rm(fx.temp, { recursive: true, force: true }); }
 });
+
