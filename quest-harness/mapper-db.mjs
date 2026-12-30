@@ -394,6 +394,232 @@ export async function recordMapPresence(rawConfig, rawArgs) {
   };
 }
 
+
+const CAPTURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+const fullDigest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+/**
+ * Promote only a direct, measured idle observation whose state classification
+ * was independently accepted. A new browser-free child can consume the first
+ * mapper's proof under the original sourceJobId after review completes.
+ */
+export async function confirmMapIdle(rawConfig, args) {
+  const config = configFor(rawConfig);
+  if (!SOURCE_ID.test(args.sourceJobId ?? "") || args.sourceJobId.length > 120 ||
+      ![args.idleId, args.beforeSourceId, args.afterSourceId].every((id) => CAPTURE_ID.test(id ?? "")) ||
+      new Set([args.idleId, args.beforeSourceId, args.afterSourceId]).size !== 3) {
+    throw new Error("A source job and distinct stable proof/capture IDs are required");
+  }
+  const state = recordId("ui_state", args.stateId);
+  if (!SHA256.test(args.idleProofSha256 ?? "") ||
+      path.basename(args.idleProofPath ?? "") !== args.idleId + ".idle.json") {
+    throw new Error("An exact idle proof path and SHA-256 are required");
+  }
+  const evidenceRoot = await realpath(config.evidenceRoot);
+  const proofPath = await verifiedFile(evidenceRoot, args.idleProofPath, args.idleProofSha256);
+  const proofDir = path.dirname(proofPath);
+  const jobDir = path.join(evidenceRoot, "job-" + fullDigest(args.sourceJobId).slice(0, 16));
+  if (proofDir !== evidenceRoot && proofDir !== jobDir) {
+    throw new Error("Idle proof is outside the original job evidence directory");
+  }
+  const proof = JSON.parse(await readFile(proofPath, "utf8"));
+  const expectedIds = ["idleId", "beforeSourceId", "afterSourceId"];
+  for (const field of expectedIds) if (proof[field] !== args[field]) throw new Error("Idle proof source IDs disagree");
+  if (proof.requestOpen !== false || proof.domMutations !== 0 || proof.userEvents !== 0 ||
+      !Number.isInteger(proof.unchangedForMs) || proof.unchangedForMs < 5000 ||
+      proof.unchangedForMs > 30_000) {
+    throw new Error("Idle proof does not establish a bounded unchanged five seconds with no open request");
+  }
+  const startTime = Date.parse(proof.startedAt);
+  const endTime = Date.parse(proof.afterCapturedAt);
+  if (!Number.isFinite(startTime) || !Number.isFinite(endTime) ||
+      endTime - startTime !== proof.unchangedForMs || endTime > Date.now() + 300_000) {
+    throw new Error("Idle proof timestamps disagree with its measured duration");
+  }
+  const url = new URL(proof.url);
+  if (url.origin !== config.allowedOrigin || url.username || url.password || url.hash) {
+    throw new Error("Idle proof URL is outside this scope or contains credentials");
+  }
+  async function capture(sourceId, expectedManifestSha256) {
+    if (!SHA256.test(expectedManifestSha256 ?? "")) throw new Error("Idle proof lacks a manifest hash");
+    const manifestPath = await realpath(path.join(proofDir, sourceId + ".json"));
+    if (path.dirname(manifestPath) !== proofDir) throw new Error("Idle capture manifest escaped its job directory");
+    const bytes = await readFile(manifestPath);
+    if (fullDigest(bytes) !== expectedManifestSha256) throw new Error("Idle capture manifest hash mismatch");
+    const manifest = JSON.parse(bytes.toString("utf8"));
+    if (manifest.sourceId !== sourceId || manifest.url !== proof.url ||
+        !SHA256.test(manifest.screenshotSha256 ?? "") ||
+        !SHA256.test(manifest.snapshotSha256 ?? "")) {
+      throw new Error("Idle capture manifest disagrees with the proof");
+    }
+    for (const [fileKey, hashKey] of [
+      ["screenshotPath", "screenshotSha256"], ["snapshotPath", "snapshotSha256"],
+    ]) {
+      const file = await verifiedFile(proofDir, manifest[fileKey], manifest[hashKey]);
+      if (path.dirname(file) !== proofDir || !path.basename(file).startsWith(sourceId + ".")) {
+        throw new Error("Idle capture artifact escaped its source ID");
+      }
+    }
+    return manifest;
+  }
+  const beforeCapture = await capture(args.beforeSourceId, proof.beforeManifestSha256);
+  const afterCapture = await capture(args.afterSourceId, proof.afterManifestSha256);
+  const startImagePath = await verifiedFile(proofDir,
+    path.join(proofDir, args.idleId + ".idle-start.png"), proof.startScreenshotSha256);
+  if (path.dirname(startImagePath) !== proofDir ||
+      proof.startScreenshotSha256 !== proof.afterScreenshotSha256 ||
+      proof.beforeSnapshotSha256 !== beforeCapture.snapshotSha256 ||
+      proof.afterSnapshotSha256 !== afterCapture.snapshotSha256 ||
+      proof.beforeSnapshotSha256 !== proof.afterSnapshotSha256 ||
+      proof.afterScreenshotSha256 !== afterCapture.screenshotSha256 ||
+      Date.parse(beforeCapture.capturedAt) > startTime ||
+      afterCapture.capturedAt !== proof.afterCapturedAt) {
+    throw new Error("Idle proof disagrees with the two verified captures");
+  }
+  const application = recordId("application", config.applicationId);
+  const context = recordId("observation_context", config.contextId);
+  const scope = recordId("mapping_scope", config.scopeId);
+  const sourceKey = (id) => digest(config.applicationId + "/" + config.source + "/" + args.sourceJobId + "/" + id);
+  const beforeShort = sourceKey(args.beforeSourceId);
+  const afterShort = sourceKey(args.afterSourceId);
+  const beforeId = "ui_observation:map_" + beforeShort;
+  const afterId = "ui_observation:map_" + afterShort;
+  const beforeClaim = "claim:map_presence_" + beforeShort;
+  const afterClaim = "claim:map_presence_" + afterShort;
+  const beforeClassification = "instance_of:map_" + beforeShort;
+  const afterClassification = "instance_of:map_" + afterShort;
+  const proofArtifact = "artifact:map_" + digest(config.applicationId + "/" + proofPath);
+  const idleClaim = "claim:map_idle_" + afterShort;
+  const session = "exploration_session:map_" +
+    digest(config.applicationId + "/" + config.source + "/" + args.sourceJobId);
+  const captureFiles = [beforeCapture, afterCapture].flatMap((item) => [
+    ["screenshot", item.screenshotPath, item.screenshotSha256],
+    ["accessibility snapshot", item.snapshotPath, item.snapshotSha256],
+  ]);
+  const captureArtifactIds = captureFiles.map(([, filename]) =>
+    "artifact:map_" + digest(config.applicationId + "/" + filename));
+  const [appRows, contextRows, scopeRows, stateRows, beforeRows, afterRows,
+    classificationRows, claimRows, coverRows, supportRows, captureLinks,
+    artifactRows, priorProofArtifact, priorProofClaim] = await sql(config, [
+    `SELECT id FROM ${application}`,
+    `SELECT id, application FROM ${context}`,
+    `SELECT id, application FROM ${scope}`,
+    `SELECT id, application FROM ${state}`,
+    `SELECT id, context, session, source, source_id, observed_at, address_shown FROM ${beforeId}`,
+    `SELECT id, context, session, source, source_id, observed_at, address_shown, unchanged_for, request_open, at_rest FROM ${afterId}`,
+    `SELECT id, in, out FROM instance_of WHERE id IN [${beforeClassification},${afterClassification}] LIMIT 3`,
+    `SELECT id, application, standing, basis, source FROM claim WHERE id IN [${beforeClaim},${afterClaim}] LIMIT 3`,
+    `SELECT in, out, values FROM covers WHERE in IN [${beforeClaim},${afterClaim}] LIMIT 12`,
+    `SELECT in, out FROM supported_by WHERE in IN [${beforeClaim},${afterClaim}] LIMIT 12`,
+    `SELECT in, out, position FROM captured_in WHERE in IN [${beforeId},${afterId}] LIMIT 12`,
+    `SELECT id, reference, sha256, availability, source FROM artifact WHERE id IN [${captureArtifactIds.join(",")}] LIMIT 5`,
+    `SELECT id, reference, sha256 FROM ${proofArtifact}`,
+    `SELECT id, standing FROM ${idleClaim}`,
+  ].join(";\n") + ";");
+  if (!first(appRows) || idText(first(contextRows)?.application) !== application ||
+      idText(first(scopeRows)?.application) !== application ||
+      idText(first(stateRows)?.application) !== application) {
+    throw new Error("Idle confirmation application, context, scope or state is missing");
+  }
+  for (const [row, id, sourceId, capture] of [
+    [first(beforeRows), beforeId, args.beforeSourceId, beforeCapture],
+    [first(afterRows), afterId, args.afterSourceId, afterCapture],
+  ]) {
+    if (idText(row?.id) !== id || idText(row.context) !== context ||
+        idText(row.session) !== session || row.source !== config.source ||
+        row.source_id !== args.sourceJobId + "/" + sourceId ||
+        row.address_shown !== proof.url ||
+        Date.parse(row.observed_at) !== Date.parse(capture.capturedAt)) {
+      throw new Error("Idle observation belongs to another context, job or capture");
+    }
+  }
+  for (const [claimId, observationId, classificationId] of [
+    [beforeClaim, beforeId, beforeClassification],
+    [afterClaim, afterId, afterClassification],
+  ]) {
+    const claim = claimRows.find((row) => idText(row.id) === claimId);
+    const classification = classificationRows.find((row) => idText(row.id) === classificationId);
+    if (claim?.standing !== "active" || claim.basis !== "observed" ||
+        claim.source !== config.source || idText(claim.application) !== application ||
+        idText(classification?.in) !== observationId || idText(classification?.out) !== state ||
+        !coverRows.some((row) => idText(row.in) === claimId &&
+          idText(row.out) === classificationId &&
+          (row.values === "all" || row.values?.includes("existence"))) ||
+        !coverRows.some((row) => idText(row.in) === claimId &&
+          idText(row.out) === state &&
+          (row.values === "all" || row.values?.includes("existence"))) ||
+        !supportRows.some((row) => idText(row.in) === claimId && idText(row.out) === observationId)) {
+      throw new Error("Both presence and classification claims must be independently active");
+    }
+  }
+  if (captureLinks.length !== 4 || artifactRows.length !== 4 ||
+      new Set(captureArtifactIds).size !== 4) throw new Error("Idle observations lack exact two-capture evidence");
+  for (let i = 0; i < captureFiles.length; i++) {
+    const [position, filename, sha256] = captureFiles[i];
+    const artifactId = captureArtifactIds[i];
+    const observationId = i < 2 ? beforeId : afterId;
+    const artifact = artifactRows.find((row) => idText(row.id) === artifactId);
+    if (!artifact || artifact.reference !== filename || artifact.sha256 !== sha256 ||
+        artifact.availability !== "available" || artifact.source !== config.source ||
+        !captureLinks.some((row) => idText(row.in) === observationId &&
+          idText(row.out) === artifactId && row.position === position)) {
+      throw new Error("Idle capture does not match imported observation artifacts");
+    }
+  }
+  const alreadyResting = first(afterRows).at_rest === true;
+  if (first(afterRows).request_open != null || first(afterRows).unchanged_for != null) {
+    if (!alreadyResting || !first(priorProofArtifact) || !first(priorProofClaim)) {
+      throw new Error("Idle observation fields were changed without this verified proof");
+    }
+  }
+  if (first(priorProofArtifact) &&
+      (first(priorProofArtifact).reference !== proofPath ||
+       first(priorProofArtifact).sha256 !== args.idleProofSha256)) {
+    throw new Error("Idle proof artifact ID collision");
+  }
+  if (first(priorProofClaim) && first(priorProofClaim).standing !== "candidate") {
+    throw new Error("Idle proof claim standing was changed independently");
+  }
+  if (alreadyResting) return { observation: afterId, state, proofArtifact,
+    proofClaim: idleClaim, standing: "candidate", atRest: true, replay: true };
+  const statement = [
+    "BEGIN",
+    `UPDATE ONLY ${application} SET turn += 1 RETURN NONE`,
+    `LET $accepted = SELECT VALUE id FROM claim WHERE id IN [${beforeClaim},${afterClaim}] AND standing = 'active'`,
+    `IF $accepted.len() != 2 { THROW "Presence claims changed before idle confirmation" }`,
+    `LET $classified = SELECT VALUE id FROM instance_of WHERE id IN [${beforeClassification},${afterClassification}] AND out = ${state}`,
+    `IF $classified.len() != 2 { THROW "State classifications changed before idle confirmation" }`,
+    `UPDATE ONLY ${afterId} SET unchanged_for = ${proof.unchangedForMs}ms, request_open = false WHERE unchanged_for = NONE AND request_open = NONE RETURN AFTER`,
+    `INSERT IGNORE INTO artifact { id: ${proofArtifact}, application: ${application}, source: ${quoted(config.source)}, artifact_type: "interface recording", name: "Timed idle proof", reference: ${quoted(proofPath)}, sha256: ${quoted(args.idleProofSha256)}, availability: "available" }`,
+    `INSERT IGNORE INTO claim { id: ${idleClaim}, application: ${application}, basis: "observed", source: ${quoted(config.source)}, author: ${quoted(config.author)}, reasoning: "Timed local no-action recapture verified; classification was accepted independently." }`,
+    `INSERT RELATION IGNORE INTO covers { id: covers:map_idle_${afterShort}, in: ${idleClaim}, out: ${afterClassification}, values: ["existence"] }`,
+    `INSERT RELATION IGNORE INTO supported_by { id: supported_by:map_idle_${afterShort}_observation, in: ${idleClaim}, out: ${afterId}, added_by: ${quoted(config.author)} }`,
+    `INSERT RELATION IGNORE INTO supported_by { id: supported_by:map_idle_${afterShort}_proof, in: ${idleClaim}, out: ${proofArtifact}, added_by: ${quoted(config.author)} }`,
+    "COMMIT",
+  ].join(";\n") + ";";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { await sql(config, statement); break; }
+    catch (error) {
+      if (!/can be retried/i.test(error.message) || attempt === 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+    }
+  }
+  const [confirmedRows, proofRows, claimRowsAfter] = await sql(config, [
+    `SELECT id, unchanged_for, request_open, at_rest FROM ${afterId}`,
+    `SELECT id, reference, sha256 FROM ${proofArtifact}`,
+    `SELECT id, standing FROM ${idleClaim}`,
+  ].join(";\n") + ";");
+  if (first(confirmedRows)?.at_rest !== true ||
+      first(confirmedRows)?.request_open !== false ||
+      first(proofRows)?.sha256 !== args.idleProofSha256 ||
+      first(proofRows)?.reference !== proofPath ||
+      first(claimRowsAfter)?.standing !== "candidate") {
+    throw new Error("Idle confirmation was not persisted with its exact proof");
+  }
+  return { observation: afterId, state, proofArtifact, proofClaim: idleClaim,
+    standing: "candidate", atRest: true, replay: false };
+}
+
 /** Install only on a mapper conversation, never on the coordinator. */
 export function createMapperExtension(config) {
   const validated = configFor(config);
@@ -427,5 +653,17 @@ export function createMapperExtension(config) {
       output: [{ type: "text", text: JSON.stringify(await recordMapPresence(validated, args)) }],
     }),
   });
-  return defineExtension({ name: "quest-mapper-db", tools: [readContext, record] });
+  const confirmIdle = defineTool({
+    name: "confirm_map_idle",
+    description: "After both original presence/classification claims are independently accepted, verify a bounded no-action recapture and persist derived at-rest fields with exact proof provenance. May run in a later browser-free mapper slice.",
+    replay: "safe",
+    parameters: obj({
+      sourceJobId: str(), idleId: str(), beforeSourceId: str(), afterSourceId: str(),
+      stateId: str(), idleProofPath: str(), idleProofSha256: str(),
+    }),
+    execute: async (args) => ({
+      output: [{ type: "text", text: JSON.stringify(await confirmMapIdle(validated, args)) }],
+    }),
+  });
+  return defineExtension({ name: "quest-mapper-db", tools: [readContext, record, confirmIdle] });
 }
