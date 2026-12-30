@@ -77,10 +77,10 @@ test('human report traces scoped cases and leads without private labels or raw c
   assert.ok(report.includes('interaction_occurrence:legacy | /home'));
   assert.ok(report.includes('Action receipts | Receipt IDs'));
   assert.match(report, /Frontier truncated: yes/);
-  assert.match(report, /Observations omitted at least \\| 18/);
-  assert.match(report, /Observed states absent from verified control leads \\| 1/);
-  assert.match(report, /Receipts with endpoints outside the verified window \\| 1/);
-  assert.match(report, /interaction_occurrence:open \\| ui_observation:old/);
+  assert.match(report, /Observations omitted at least \| 18/);
+  assert.match(report, /Observed states absent from verified control leads \| 1/);
+  assert.match(report, /Receipts with endpoints outside the verified window \| 1/);
+  assert.match(report, /interaction_occurrence:open \| ui_observation:old/);
   assert.match(report, /not applicable to live inventory/);
   assert.match(report, /inconclusive/);
   assert.match(report, /coverage is not asserted/i);
@@ -142,4 +142,47 @@ test('report shows superseded lineage without double counting its case source', 
   assert.match(report, /Invalid split assignments \| 0/);
   assert.match(report, /Independent case contracts/);
   assert.match(report, /quest_case_contract_review:review_fixture/);
+});
+
+test('graph table discloses how many evidence relations are omitted from the human preview', () => {
+  const handoff = fixture();
+  handoff.graph.leadsTo = Array.from({ length: 201 }, () => ({
+    in: 'ui_state:home', out: 'ui_state:details', cause: 'interaction_occurrence:open' }));
+  const { fingerprintSha256: ignored, ...body } = handoff;
+  handoff.fingerprintSha256 = createHash('sha256')
+    .update(JSON.stringify(body)).digest('hex');
+  const report = renderMapReport(handoff);
+  assert.match(report, /\| leadsTo \| 201 \| 200 \| 1 \|/);
+  assert.match(report, /offline graph command for every exported/);
+});
+
+test('report retains every scoped gap and stage blocker beyond the old preview', () => {
+  const handoff = fixture();
+  const items = Array.from({ length: 203 }, (_, index) => ({
+    key: 'gap_' + index, kind: 'unclassified_occurrence',
+    id: 'interaction_occurrence:receipt_' + index,
+    wouldCloseIt: 'A supported observed action classification',
+    disposition: 'needs_review', reasonCode: 'review_pending',
+    reason: 'Observed action lacks an independent decision',
+  }));
+  handoff.inventory.gaps.number = items.length;
+  handoff.inventory.gapDiagnostics = { number: items.length,
+    byKind: [{ kind: 'unclassified_occurrence', count: items.length }],
+    items, scannedComplete: true, pagesRead: 3, snapshotChanged: false };
+  handoff.inventory.caseDiagnostics = {
+    proposal: { scannedComplete: true, inspectionFailures: 0, eligible: [],
+      blockedCases: [{ caseId: 'coverage_case:entry',
+        caseSourceId: 'home.amendments-empty', blockers: ['claim_review_pending'] }] },
+    contractReview: { scannedComplete: false, inspectionFailures: 1, eligible: [],
+      blockedCases: [{ caseId: 'coverage_case:entry',
+        caseSourceId: 'home.amendments-empty', blockers: ['input_inspection_failed'] }] },
+  };
+  const { fingerprintSha256: ignored, ...body } = handoff;
+  handoff.fingerprintSha256 = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+  const report = renderMapReport(handoff);
+  assert.match(report, /Indexed diagnostics \| 203/);
+  assert.match(report, /interaction_occurrence:receipt_202/);
+  assert.match(report, /claim_review_pending/);
+  assert.match(report, /input_inspection_failed/);
+  assert.match(report, /contractReview \| no \| 1/);
 });
