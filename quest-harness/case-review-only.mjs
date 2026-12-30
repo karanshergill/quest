@@ -109,6 +109,7 @@ export async function readPresenceCaseQueue(config, domain, plan, {
     else {
       const codes = [...new Set((result.blockers?.length ? result.blockers :
         ['unknown_blocker']).map(safeReason))].sort();
+      if (codes.includes('inspection_unavailable')) inspectionFailures++;
       blockedCases.push({ caseSourceId: item.source_id, caseId: id(item.id),
         blockers: codes });
       for (const code of codes) blockers[code] = (blockers[code] ?? 0) + 1;
