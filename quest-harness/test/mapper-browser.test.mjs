@@ -84,7 +84,7 @@ test('idle proof requires five seconds of unchanged visible state and verified r
     const observe = extension.tools.find((tool) => tool.name === 'observe_page');
     const idle = extension.tools.find((tool) => tool.name === 'verify_idle_page');
     const before = JSON.parse((await observe.execute({ sourceId: 'stable-before', url: origin + '/' })).output[0].text);
-    const args = { idleId: 'stable-proof', beforeSourceId: 'stable-before',
+    const args = { sourceJobId: 'stable-job', idleId: 'stable-proof', beforeSourceId: 'stable-before',
       afterSourceId: 'stable-after', url: origin + '/' };
     const verified = JSON.parse((await idle.execute(args)).output[0].text);
     assert.ok(verified.unchangedForMs >= 5000);
@@ -98,7 +98,7 @@ test('idle proof requires five seconds of unchanged visible state and verified r
     assert.equal(replay.idleProofSha256, verified.idleProofSha256);
 
     await observe.execute({ sourceId: 'dynamic-before', url: origin + '/dynamic' });
-    await assert.rejects(idle.execute({ idleId: 'dynamic-proof', beforeSourceId: 'dynamic-before',
+    await assert.rejects(idle.execute({ sourceJobId: 'stable-job', idleId: 'dynamic-proof', beforeSourceId: 'dynamic-before',
       afterSourceId: 'dynamic-after', url: origin + '/dynamic' }), /View changed/);
     await assert.rejects(fs.access(path.join(directory, 'evidence', 'dynamic-after.json')), /ENOENT/);
     const tampered = { ...JSON.parse(await fs.readFile(verified.idleProofPath, 'utf8')), requestOpen: true };
