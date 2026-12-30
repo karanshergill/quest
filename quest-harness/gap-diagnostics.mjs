@@ -118,6 +118,70 @@ async function query(config, statement) {
   return result;
 }
 
+async function rowsQuery(config, statements) {
+  const endpoint = new URL('sql', config.url.href.endsWith('/') ? config.url : config.url.href + '/');
+  const response = await config.fetchImpl(endpoint, {
+    method: 'POST', headers: {
+      Authorization: 'Basic ' + Buffer.from(config.username + ':' + config.password).toString('base64'),
+      'Surreal-NS': config.namespace, 'Surreal-DB': config.database,
+      Accept: 'application/json', 'Content-Type': 'text/plain',
+    }, body: statements.join(';\n') + ';',
+  });
+  if (!response.ok) throw new Error('SurrealDB scoped review diagnostic HTTP ' + response.status);
+  const result = await response.json();
+  if (!Array.isArray(result) || result.length !== statements.length ||
+      result.some((row) => row.status !== 'OK' || !Array.isArray(row.result))) {
+    throw new Error('Scoped review diagnostic was rejected');
+  }
+  return result.map((row) => row.result);
+}
+
+async function annotateReviewGaps(config, scope, items) {
+  const waiting = items.filter((item) => item.kind === 'waiting for review');
+  if (!waiting.length) return;
+  const application = 'application:' + config.applicationId;
+  const [cases, decisions] = await rowsQuery(config, [
+    'SELECT evidence_refs FROM coverage_case WHERE application = ' + application +
+      ' AND scope = ' + scope + ' LIMIT 1001',
+    'SELECT subject, outcome FROM quest_review_decision WHERE application = ' + application +
+      ' AND scope = ' + scope + ' LIMIT 3001',
+  ]);
+  if (cases.length > 1000 || decisions.length > 3000) {
+    throw new Error('Scoped claim review diagnostic is truncated');
+  }
+  const evidenceIds = [...new Set(cases.flatMap((row) => row.evidence_refs ?? [])
+    .map(idText))];
+  if (evidenceIds.length > 1000 || evidenceIds.some((id) =>
+    !/^(?:ui_observation|interaction_occurrence|artifact):[a-z][a-z0-9_]{0,79}$/.test(id))) {
+    throw new Error('Scoped claim review evidence is malformed or truncated');
+  }
+  const linked = new Set();
+  if (evidenceIds.length) {
+    const [support] = await rowsQuery(config, [
+      'SELECT in, out FROM supported_by WHERE out IN [' +
+        evidenceIds.join(',') + '] LIMIT 2001',
+    ]);
+    if (support.length > 2000) throw new Error('Scoped claim support diagnostic is truncated');
+    for (const row of support) linked.add(idText(row.in));
+  }
+  const prior = new Set(decisions.filter((row) =>
+    ['declined', 'inconclusive'].includes(row.outcome)).map((row) => idText(row.subject)));
+  for (const item of waiting) {
+    if (prior.has(item.id)) {
+      item.disposition = 'review_blocked';
+      item.reasonCode = 'prior_review_unresolved';
+      item.reason = 'A prior declined or inconclusive decision needs new evidence or a revised claim before automatic re-review.';
+    } else if (!linked.has(item.id)) {
+      item.disposition = 'evidence_processing';
+      item.reasonCode = 'claim_not_case_linked';
+      item.reason = 'The current reviewer admits only claims supported by scoped case evidence; verified linkage or another scoped review path is needed.';
+    } else {
+      item.reasonCode = 'candidate_claim_pending';
+      item.reason = 'This case-linked candidate is eligible for independent evidence review.';
+    }
+  }
+}
+
 function kindCounts(report) {
   if (report?.number === 0 && report.by_kind === undefined) return [];
   if (!Array.isArray(report?.by_kind)) throw new Error('Gap kind counts are missing');
@@ -242,6 +306,7 @@ export async function readGapDiagnostics(rawConfig, {
   if (!snapshotChanged && !truncationReason && items.length !== number) {
     throw new Error('Scoped gap pages did not cover the declared total');
   }
+  if (!truncationReason) await annotateReviewGaps(config, scope, items);
   return { number, byKind, items, scannedComplete: !truncationReason,
     pagesRead, snapshotChanged, truncationReason };
 }
