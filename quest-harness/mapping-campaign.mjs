@@ -204,14 +204,18 @@ export async function runMappingCampaign(config, {
       try { mapped = await runPhase(number, 'mapping',
         (phaseSettings) => map({ ...phaseSettings, controlFocus: controlFocusRequested })); }
       catch (error) {
-        round.mappingStatus = 'error';
+        const browserBlocked = error?.name === 'BrowserReadinessError' &&
+          error.report?.status === 'blocked';
+        round.mappingStatus = browserBlocked ? 'blocked' : 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
-        status = 'mapping_error';
+        if (browserBlocked) round.browserReadiness = error.report;
+        status = browserBlocked ? 'browser_blocked' : 'mapping_error';
         await refreshAfterInterruption();
         rounds.push(round);
         break;
       }
       round.mappingStatus = mapped.status;
+      if (mapped.browserReadiness) round.browserReadiness = mapped.browserReadiness;
     }
     round.mappingRunId = mapped.runId ?? null;
     if (mapped.status !== 'done') {
@@ -423,7 +427,8 @@ async function main() {
   try { result = await runMappingCampaign(config, { onProgress: report }); }
   finally { clearInterval(heartbeat); }
   process.stdout.write(JSON.stringify(result) + '\n');
-  if (result.status.endsWith('_interrupted') || result.status.endsWith('_error')) process.exitCode = 1;
+  if (result.status.endsWith('_interrupted') || result.status.endsWith('_error') ||
+       result.status.endsWith('_blocked')) process.exitCode = 1;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
