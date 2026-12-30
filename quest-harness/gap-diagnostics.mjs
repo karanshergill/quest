@@ -172,9 +172,9 @@ async function annotateReviewGaps(config, scope, items) {
       item.reasonCode = 'prior_review_unresolved';
       item.reason = 'A prior declined or inconclusive decision needs new evidence or a revised claim before automatic re-review.';
     } else if (!linked.has(item.id)) {
-      item.disposition = 'evidence_processing';
-      item.reasonCode = 'claim_not_case_linked';
-      item.reason = 'The current reviewer admits only claims supported by scoped case evidence; verified linkage or another scoped review path is needed.';
+      item.disposition = 'review_backlog';
+      item.reasonCode = 'unlinked_claim_review_pending';
+      item.reason = 'No scoped case references this claim yet. Independent review may use verified direct same-context UI evidence; a coverage case still needs its own linkage.';
     } else {
       item.reasonCode = 'candidate_claim_pending';
       item.reason = 'This case-linked candidate is eligible for independent evidence review.';
