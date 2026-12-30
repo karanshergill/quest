@@ -92,3 +92,15 @@ test('summary requires a matching by-kind denominator and marks first-page trunc
     id: 'ui_state:one', would_close_it: 'secret' }, 0).wouldCloseIt,
   'evidence and a claim that covers the statement');
 });
+
+test('SurrealQL compact omits empty lists for a zero-gap scope', async () => {
+  const report = { number: 0, view: 'list_mapping_gaps',
+    nothing_recorded: ['gaps', 'by_kind'] };
+  const summary = summarizeGapReport(report);
+  assert.equal(summary.scannedComplete, true);
+  assert.deepEqual(summary.byKind, []);
+  const diagnostic = await readGapDiagnostics({ ...config,
+    fetchImpl: async () => reply(report) });
+  assert.equal(diagnostic.scannedComplete, true);
+  assert.deepEqual(diagnostic.items, []);
+});
