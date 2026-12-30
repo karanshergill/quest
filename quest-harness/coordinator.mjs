@@ -30,6 +30,7 @@ import { createClaimReviewerExtension } from "./mapper-review.mjs";
 import { createCaidoEvidenceExtension } from "./caido-phase.mjs";
 import { readVerifiedControlPage } from "./control-page.mjs";
 import { MAPPER_DEPTH_INSTRUCTIONS } from "./mapper-depth-policy.mjs";
+import { assessCampaignStop } from "./campaign-stop.mjs";
 
 export const COORDINATOR_INSTRUCTIONS = `You are the Quest mapping coordinator.
 Delegate bounded mapping work with delegate_mapping. The mapper owns browsing, captures,
@@ -43,8 +44,13 @@ You receive only exact in-scope domains. You own the plan.
 First call inspect_mapping_scope. If the inventory is absent, delegate a discovery slice
 with an empty case queue and empty focusKeys to bootstrap it from browser evidence,
 then inspect again. The inventory is not a complete denominator by itself. Inspect the
-frontier: distinct observed route and tab states, which have linked case evidence,
-and unlinked observations and interactions. If moreStates is true, call
+frontier and gaps.byKind: distinct observed route and tab states, which have linked case evidence,
+and unlinked observations and interactions. Treat unsettled states and unclassified
+occurrences as separate mapper/evidence-processing leads; waiting-for-review
+claims belong to independent review and cannot be closed by repeated browser
+captures alone. An unsettled state needs a timed no-action recapture or a verified
+actionless transition. An occurrence needs a certain reviewed semantic instance
+link, never a candidate-only relation. If moreStates is true, call
 inspect_state_page for that domain with pageToken=start and follow each nextCursor
 to inspect all recorded route and tab keys in the frozen snapshot. Newer captures
 are deferred until the next page sequence. A source_incomplete page is an
@@ -97,7 +103,11 @@ has captures with no parsed controls, or has verification failures, state that t
 denominator, distinct state coverage, raw and
 linked evidence counts, claim standing, exact unresolved cases and residual frontier,
 and what a fresh reviewer can and cannot infer. Report verified control leads
-separately from accepted claims and case status. Once mapping reaches a safe stopping
+separately from accepted claims and case status. The machine stop assessment
+distinguishes current-context mapper leads, reviewer backlog, other map work,
+and incomplete source windows. If it is not exhausted, report the finite
+reason per remaining category rather than asserting a completed map.
+Once mapping reaches a safe stopping
 point, choose case-linked candidateClaimIds from the inspected scope for independent
 review, up to the review budget. After each review, inspect the scope again. A failed
 or inconclusive review remains candidate; do not retry it in this goal. Report
@@ -835,7 +845,8 @@ corroboration as unavailable; do not infer endpoint behavior from UI alone.`);
       }, context);
     }
     return { status: settled.status, answer,
-      coordinatorConversationId: root.id, runId: goal.id, inventories };
+      coordinatorConversationId: root.id, runId: goal.id, inventories,
+      stopAssessment: assessCampaignStop(inventories) };
   } finally {
     await harness.close(context);
   }
@@ -877,3 +888,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exitCode = 1;
   });
 }
+
