@@ -63,6 +63,17 @@ const CLOSE = {
   'unsupported statement': 'evidence and a claim that covers the statement',
   'checklist item not met': 'accepted evidence for the scoped checklist item',
 };
+const CHECKLIST_CLOSE = {
+  Purpose: 'the purpose of the feature, from a document or an analyst',
+  'Domain meaning': 'the domain type or property that each of these fields stands for',
+  'Entry surface': 'the state or operation in which the feature begins',
+  Operations: 'the operations of the feature, each with the endpoint it uses',
+  Contracts: 'where the values of these fields come from',
+  Outcomes: 'a recorded request with the missing kind of outcome, such as a refusal',
+  Access: 'a permission for each of these pairs, from a document or from tries',
+  Rules: 'the rules that apply, or a decision that none are known',
+  Workflow: 'the steps and who performs each of them',
+};
 const idText = (value) => typeof value === 'string' ? value :
   value?.tb && value?.id !== undefined ? value.tb + ':' + value.id :
   value?.id !== undefined ? idText(value.id) : String(value);
@@ -130,11 +141,19 @@ export function normalizeGap(gap, index) {
   const rawId = idText(gap.id);
   const id = RECORD_ID.test(rawId) ? rawId : null;
   const [disposition, reasonCode, reason] = REASONS[kind];
+  const checklistItem = kind === 'checklist item not met' &&
+    Object.hasOwn(CHECKLIST_CLOSE, gap.item) ? gap.item : null;
+  const wouldCloseIt = kind === 'checklist item not met' ?
+    gap.state === 'undetermined' ? 'a decision whether this item applies here' :
+      CHECKLIST_CLOSE[checklistItem] ?? CLOSE[kind] :
+    kind === 'unclassified occurrence' ?
+      id?.startsWith('ui_observation:') ? 'the state of a screen that it shows' :
+        'the operation or event that it belongs to' : CLOSE[kind];
   // The digest keeps distinct checklist/conflict rows separate without
   // exposing record values or other potentially private gap fields.
   const key = createHash('sha256').update(JSON.stringify([kind, rawId,
     gap.item, gap.records?.map(idText), index])).digest('hex').slice(0, 24);
-  return { key, kind, id, wouldCloseIt: CLOSE[kind],
+  return { key, kind, id, wouldCloseIt, checklistItem,
     disposition, reasonCode, reason };
 }
 
