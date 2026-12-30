@@ -93,6 +93,7 @@ test('contract review queue preserves a finite blocker for each unresolved case'
   const rows = [
     { id: 'coverage_case:one', source_id: 'fixture.one', status: 'observed_unmapped' },
     { id: 'coverage_case:two', source_id: 'fixture.two', status: 'observed_unmapped' },
+    { id: 'coverage_case:three', source_id: 'fixture.three', status: 'observed_unmapped' },
   ];
   const queue = await readCaseContractQueue({
     url: 'http://127.0.0.1:8000', namespace: 'quest', database: 'fixture',
@@ -101,6 +102,8 @@ test('contract review queue preserves a finite blocker for each unresolved case'
   }, 'fixture.example', { applicationId: 'fixture', contextId: 'fixture',
     scopeId: 'fixture' }, { inspectCase: async (_config, sourceId) => {
     if (sourceId === 'fixture.two') throw new Error('private inspection detail');
+    if (sourceId === 'fixture.three') return { eligible: false,
+      blockers: ['inspection_unavailable'] };
     return { eligible: false, blockers: ['claim_has_unresolved_review_decision:secret'] };
   } });
   assert.deepEqual(queue.blockedCases, [
@@ -108,8 +111,10 @@ test('contract review queue preserves a finite blocker for each unresolved case'
       blockers: ['claim_has_unresolved_review_decision'] },
     { caseSourceId: 'fixture.two', caseId: 'coverage_case:two',
       blockers: ['input_inspection_failed'] },
+    { caseSourceId: 'fixture.three', caseId: 'coverage_case:three',
+      blockers: ['inspection_unavailable'] },
   ]);
-  assert.equal(queue.inspectionFailures, 1);
+  assert.equal(queue.inspectionFailures, 2);
   assert.equal(queue.scannedComplete, false);
   assert.equal(JSON.stringify(queue).includes('private inspection detail'), false);
 });
