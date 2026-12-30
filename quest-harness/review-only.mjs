@@ -148,6 +148,10 @@ export async function runReviewGoal(config, {
   const resolve = (domain) => resolveScope({ ...config.surreal,
     allowedOrigins: [origin(domain)] }, domain);
   await Promise.all(scoped.domains.map(resolve));
+  const externallyExcluded = new Set(config.reviewExcludedClaimIds ?? []);
+  if (externallyExcluded.size > 100 || [...externallyExcluded].some((claimId) => !CLAIM.test(claimId))) {
+    throw new Error('Invalid bounded review exclusion IDs');
+  }
   let delegatedThisGoal = new Set();
   const inventoryReader = async (domain) => {
     const plan = await resolve(domain);
@@ -163,7 +167,7 @@ export async function runReviewGoal(config, {
       throw new Error('Invalid scoped proposed-case priorities');
     }
     const selected = selectReviewCandidates(candidates, decided,
-      delegatedThisGoal, priorities);
+      new Set([...delegatedThisGoal, ...externallyExcluded]), priorities);
     const eligible = selected.eligible;
     return { ...inventory, claimStanding: { ...inventory.claimStanding,
       candidateClaimIds: eligible },
@@ -173,6 +177,8 @@ export async function runReviewGoal(config, {
         priorityClaimIds: selected.priorityEligible,
         previouslyDecided: candidates.filter((claimId) => decided.has(claimId)).length,
         delegatedThisGoal: candidates.filter((claimId) => delegatedThisGoal.has(claimId)).length,
+        deferredFromPriorGoals: candidates.filter((claimId) =>
+          externallyExcluded.has(claimId) && !decided.has(claimId)).length,
         candidatesTotal: candidates.length, existingEvidenceOnly: true } };
   };
   const template = { jobId: 'quest_template', domain: scoped.domains[0],
@@ -277,13 +283,64 @@ export async function runReviewGoal(config, {
     }, context);
     return { status, answer, runId: goal.id, rounds,
       reviewsDelegated: delegatedThisGoal.size,
+      delegatedClaimIds: [...delegatedThisGoal].sort(),
       coordinatorConversationId: root.id, inventories };
   } finally { await harness.close(context); }
 }
 
+/**
+ * Repeated fresh Pi goals over the same exact domains. Each child still performs
+ * an independent evidence review. A claim dispatched without a recorded decision
+ * is not immediately re-dispatched by the next goal in this sweep.
+ */
+export async function runReviewSweep(config, {
+  runGoal = runReviewGoal, maxGoals = 4,
+} = {}) {
+  if (!Number.isInteger(maxGoals) || maxGoals < 1 || maxGoals > 20) {
+    throw new Error('maxGoals must be an integer from 1 to 20');
+  }
+  const excluded = new Set(config.reviewExcludedClaimIds ?? []);
+  if (excluded.size > 100 || [...excluded].some((claimId) => !CLAIM.test(claimId))) {
+    throw new Error('Invalid bounded review exclusion IDs');
+  }
+  const goals = [];
+  let remainingEligible = null;
+  let idle = 0;
+  let status = 'budget_exhausted';
+  for (let index = 0; index < maxGoals; index++) {
+    const result = await runGoal({ ...config, reviewExcludedClaimIds: [...excluded] });
+    const claimIds = result.delegatedClaimIds ?? [];
+    if (!Array.isArray(claimIds) || claimIds.length !== (result.reviewsDelegated ?? 0) ||
+        claimIds.some((claimId) => !CLAIM.test(claimId)) ||
+        new Set(claimIds).size !== claimIds.length) {
+      throw new Error('Review goal returned an invalid dispatch ledger');
+    }
+    for (const claimId of claimIds) excluded.add(claimId);
+    const inventories = result.inventories ?? [];
+    if (!Array.isArray(inventories) || !inventories.length ||
+        inventories.some((item) => !Number.isInteger(item.inventory?.reviewQueue?.eligible) ||
+          item.inventory.reviewQueue.eligible < 0)) {
+      throw new Error('Review goal returned no complete scoped queue');
+    }
+    remainingEligible = inventories.reduce((sum, item) =>
+      sum + item.inventory.reviewQueue.eligible, 0);
+    goals.push({ status: result.status, reviewsDelegated: claimIds.length,
+      remainingEligible, runId: result.runId });
+    if (result.status !== 'done') { status = 'interrupted'; break; }
+    if (!remainingEligible) { status = 'queue_exhausted_or_deferred'; break; }
+    idle = claimIds.length ? 0 : idle + 1;
+    if (idle >= 2) { status = 'stalled'; break; }
+  }
+  return { status, goals, delegatedUnique: excluded.size,
+    remainingEligible, deferredClaimIds: [...excluded].sort(),
+    scope: 'case-linked candidate claims; dispatch is not an acceptance decision' };
+}
+
 async function main() {
-  if (process.argv[2] !== '--domains' || !process.argv[3] || process.argv.length !== 4) {
-    throw new Error('Usage: node review-only.mjs --domains host.example[,other.example]');
+  if (process.argv[2] !== '--domains' || !process.argv[3] ||
+      ![4, 6].includes(process.argv.length) ||
+      (process.argv.length === 6 && process.argv[4] !== '--max-goals')) {
+    throw new Error('Usage: node review-only.mjs --domains host.example[,other.example] [--max-goals 1..20]');
   }
   const operatorPath = process.env.QUEST_OPERATOR_CONFIG ??
     path.join(homedir(), '.local', 'share', 'quest-harness', 'operator.json');
@@ -292,9 +349,13 @@ async function main() {
     (config.surreal.passwordFile ? (await readFile(config.surreal.passwordFile, 'utf8')).trim() :
       process.env.QUEST_SURREAL_PASSWORD);
   config.goal = { domains: process.argv[3].split(',').map((item) => item.trim()).filter(Boolean) };
-  const result = await runReviewGoal(config);
+  const result = process.argv.length === 6 ?
+    await runReviewSweep(config, { maxGoals: Number(process.argv[5]) }) :
+    await runReviewGoal(config);
   process.stdout.write(JSON.stringify(result) + '\n');
-  if (result.status !== 'done') process.exitCode = 1;
+  if (!['done', 'queue_exhausted_or_deferred', 'budget_exhausted'].includes(result.status)) {
+    process.exitCode = 1;
+  }
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => { process.stderr.write('Quest review-only: ' + error.message + '\n');
