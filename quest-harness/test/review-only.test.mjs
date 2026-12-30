@@ -143,8 +143,10 @@ test('priority reader requires exact scoped unreconciled cases and never promote
 test('bounded review sweep carries dispatch exclusions between fresh Pi goals', async () => {
   const first = 'claim:map_presence_' + 'a'.repeat(24);
   const second = 'claim:map_transition_' + 'b'.repeat(24);
+  const prior = 'claim:map_presence_' + 'c'.repeat(24);
   const seen = [];
-  const result = await runReviewSweep({ domains: ['fixture.example'] }, {
+  const result = await runReviewSweep({ domains: ['fixture.example'],
+    reviewExcludedClaimIds: [prior] }, {
     maxGoals: 4, runGoal: async (config) => {
       seen.push(config.reviewExcludedClaimIds);
       return seen.length === 1 ?
@@ -156,7 +158,7 @@ test('bounded review sweep carries dispatch exclusions between fresh Pi goals', 
             { domain: 'fixture.example', inventory: { reviewQueue: { eligible: 0 } } }] };
     },
   });
-  assert.deepEqual(seen, [[], [first]]);
+  assert.deepEqual(seen, [[prior], [prior, first]]);
   assert.equal(result.status, 'queue_exhausted_or_deferred');
   assert.equal(result.goals.length, 2);
   assert.equal(result.dispatchesUnique, 2);
