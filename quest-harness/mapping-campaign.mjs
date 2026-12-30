@@ -131,7 +131,7 @@ export async function runMappingCampaign(config, {
     throw new Error('Private SurrealDB and browser evidence settings are required');
   }
   const settings = { ...config, goal: { domains: goal.domains } };
-  const maxRounds = bounded(config.maxMappingRounds, 4, 'maxMappingRounds', 20);
+  const maxRounds = bounded(config.maxMappingRounds, 32, 'maxMappingRounds', 64);
   const maxIdle = bounded(config.maxIdleMappingRounds, 2, 'maxIdleMappingRounds', 4);
   let inventories = await readInventories(settings);
   let signature = structuralSignature(inventories);
@@ -155,16 +155,23 @@ export async function runMappingCampaign(config, {
       }
     };
     let mapped;
-    try { mapped = await map(settings); }
-    catch (error) {
-      round.mappingStatus = 'error';
-      round.errorType = String(error?.name ?? 'Error').slice(0, 80);
-      status = 'mapping_error';
-      await refreshAfterInterruption();
-      rounds.push(round);
-      break;
+    if (stopAssessment.reason === 'independent_review_backlog') {
+      // The current context has no mapper lead. Drain bounded independent
+      // review without dispatching another browser child for the same pages.
+      mapped = { status: 'done', inventories };
+      round.mappingStatus = 'skipped_review_backlog';
+    } else {
+      try { mapped = await map(settings); }
+      catch (error) {
+        round.mappingStatus = 'error';
+        round.errorType = String(error?.name ?? 'Error').slice(0, 80);
+        status = 'mapping_error';
+        await refreshAfterInterruption();
+        rounds.push(round);
+        break;
+      }
+      round.mappingStatus = mapped.status;
     }
-    round.mappingStatus = mapped.status;
     round.mappingRunId = mapped.runId ?? null;
     if (mapped.status !== 'done') {
       status = 'mapping_interrupted';
