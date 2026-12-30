@@ -410,7 +410,7 @@ export async function confirmMapIdle(rawConfig, args) {
       new Set([args.idleId, args.beforeSourceId, args.afterSourceId]).size !== 3) {
     throw new Error("A source job and distinct stable proof/capture IDs are required");
   }
-  const state = recordId("ui_state", args.stateId);
+  const state = recordId("ui_state", String(args.stateId ?? "").replace(/^ui_state:/, ""));
   if (!SHA256.test(args.idleProofSha256 ?? "") ||
       path.basename(args.idleProofPath ?? "") !== args.idleId + ".idle.json") {
     throw new Error("An exact idle proof path and SHA-256 are required");
