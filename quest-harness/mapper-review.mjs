@@ -135,7 +135,7 @@ function table(value) { return id(value).split(':')[0]; }
 /** Verify local evidence and narrow graph shape; never decide semantic truth. */
 export async function inspectObservedClaim(rawConfig, claimId) {
   const config = configFor(rawConfig);
-  if (!CLAIM.test(claimId ?? '')) throw new Error('Only mapper presence/navigation claim IDs can be reviewed');
+  if (!CLAIM.test(claimId ?? '')) throw new Error('Only mapper presence/navigation/feature claim IDs can be reviewed');
   const app = `application:${config.applicationId}`;
   const scope = `mapping_scope:${config.scopeId}`;
   const context = `observation_context:${config.contextId}`;
@@ -328,6 +328,9 @@ export async function inspectObservedClaim(rawConfig, claimId) {
       throw new Error('Feature screen requires an independently active presence claim');
     }
     const stateId = presence.coveredIds.find((value) => table(value) === 'ui_state');
+    if (!/^ui_state:[a-z][a-z0-9_]{0,79}$/.test(stateId ?? '')) {
+      throw new Error('Feature presence state ID requires explicit reconciliation');
+    }
     const [features, edges, states] = await sql(config, [
       `SELECT id, application, name, purpose FROM ${featureId}`,
       `SELECT id, application, in, out FROM ${edgeId}`,
