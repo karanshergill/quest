@@ -261,7 +261,9 @@ export class BrowserReadinessError extends Error {
  * background tab group and never acts on a person's foreground tab. A profile
  * match does not establish whether the person is signed in.
  */
-export function createInterceptorBrowserExtension(config, { run = defaultRun } = {}) {
+export function createInterceptorBrowserExtension(config, {
+  run = defaultRun, connectCdp = (url, options) => chromium.connectOverCDP(url, options),
+} = {}) {
   const settings = config.interceptor;
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
     throw new Error('interceptor settings are required');
@@ -535,7 +537,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
           !['127.0.0.1', 'localhost', '[::1]'].includes(cdpUrl.hostname)) {
         throw new Error('idleCdpUrl must be a loopback HTTP or WebSocket endpoint');
       }
-      if (!idleCdpBrowser) idleCdpBrowser = await chromium.connectOverCDP(settings.idleCdpUrl, { timeout: idleCdpTimeoutMs });
+      if (!idleCdpBrowser) idleCdpBrowser = await connectCdp(settings.idleCdpUrl, { timeout: idleCdpTimeoutMs });
       const pages = idleCdpBrowser.contexts().flatMap((context) => context.pages())
         .filter((candidate) => candidate.url() === tab.url);
       if (pages.length !== 1) {
@@ -813,6 +815,15 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
 
   const extension = defineExtension({ name: 'quest-browser-interceptor',
     tools: [listPages, listLinks, queryElements, observe, verifyIdle, interact] });
-  Object.defineProperty(extension, 'close', { value: async () => { /* Preserve the managed tab for review. */ } });
+  Object.defineProperty(extension, 'close', { value: async () => {
+    // A connected CDP Browser.close disconnects this observer. It does not
+    // close the separately managed Chromium tab.
+    const connection = idleCdpBrowser;
+    idleCdpBrowser = undefined;
+    if (connection) {
+      await withIdleCdpDeadline('disconnect', () => connection.close(), 5000)
+        .catch(() => {});
+    }
+  } });
   return extension;
 }
