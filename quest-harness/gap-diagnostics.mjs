@@ -164,11 +164,12 @@ export function summarizeGapReport(report, sampleLimit = 20) {
  * This is a read-only diagnostic, not a claim that the application is complete.
  */
 export async function readGapDiagnostics(rawConfig, {
-  pageSize = 100, maxItems = 10000,
+  pageSize = 100, maxItems = 10000, kind = null,
 } = {}) {
   const config = validateConfig(rawConfig);
   positiveInteger(pageSize, 'pageSize', 100);
   positiveInteger(maxItems, 'maxItems', 10000);
+  if (kind !== null && !KINDS.has(kind)) throw new Error('Unknown mapping gap kind');
   const scope = 'mapping_scope:' + config.scopeId;
   const application = 'application:' + config.applicationId;
   let continuation = null, number = null, byKind = null, pagesRead = 0;
@@ -182,7 +183,8 @@ export async function readGapDiagnostics(rawConfig, {
       '{ scope: ' + scope + ', parts: ["gaps", "by_kind"], records: ' +
         Math.min(pageSize, maxItems) + ' }';
     const report = await query(config,
-      'RETURN fn::list_mapping_gaps(' + application + ', NONE, ' + request + ');');
+      'RETURN fn::list_mapping_gaps(' + application + ', ' +
+      (kind === null ? 'NONE' : JSON.stringify(kind)) + ', ' + request + ');');
     pagesRead++;
     if (!Number.isInteger(report.number) || report.number < 0 ||
         !Array.isArray(report.gaps ?? (report.number === 0 ? [] : null)) ||
