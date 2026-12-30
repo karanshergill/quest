@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
+import { chromium } from 'playwright';
 
 const execFileAsync = promisify(execFile);
 const SOURCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
@@ -131,6 +132,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
   let tabId;
   let contextReady = false;
   let lastElementQuery;
+  let idleCdpBrowser;
 
   async function context() {
     if (contextId) return contextId;
@@ -310,6 +312,199 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
     },
   });
 
+
+  const verifyIdle = defineTool({
+    name: 'verify_idle_page',
+    description: 'Use Interceptor captures plus a read-only CDP observer on the exact managed tab to prove five unchanged seconds, no page action and no request open in the last second. Requires interceptor.idleCdpUrl. This returns proof and a new candidate capture, not an accepted state.',
+    parameters: obj({ sourceJobId: str(), idleId: str(), beforeSourceId: str(), afterSourceId: str(), url: str() }),
+    replay: 'safe',
+    execute: async ({ sourceJobId, idleId, beforeSourceId, afterSourceId, url }) => {
+      if (sourceJobId !== config.jobId) throw new Error('Source job ID differs from this Interceptor job');
+      if (![idleId, beforeSourceId, afterSourceId].every((id) => SOURCE_ID.test(id ?? '')) ||
+          new Set([idleId, beforeSourceId, afterSourceId]).size !== 3) {
+        throw new Error('Distinct stable idle and capture IDs are required');
+      }
+      await fs.mkdir(root, { recursive: true, mode: 0o700 });
+      const beforePath = path.join(root, beforeSourceId + '.json');
+      const before = await readManifest(beforePath, beforeSourceId, allowedOrigins, root);
+      if (!before) throw new Error('beforeSourceId must name a verified prior capture');
+      if (url && safeUrl(url, allowedOrigins) !== before.url) throw new Error('Requested URL differs from prior capture');
+      const proofPath = path.join(root, idleId + '.idle.json');
+      const afterPath = path.join(root, afterSourceId + '.json');
+      let priorBytes;
+      try { priorBytes = await fs.readFile(proofPath); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (priorBytes) {
+        const proof = JSON.parse(priorBytes.toString('utf8'));
+        const after = await readManifest(afterPath, afterSourceId, allowedOrigins, root);
+        if (!after || proof.sourceJobId !== sourceJobId || proof.idleId !== idleId || proof.beforeSourceId !== beforeSourceId ||
+            proof.afterSourceId !== afterSourceId || proof.url !== before.url ||
+            proof.beforeSnapshotSha256 !== before.snapshotSha256 ||
+            proof.afterSnapshotSha256 !== after.snapshotSha256 ||
+            proof.afterScreenshotSha256 !== after.screenshotSha256 ||
+            proof.startScreenshotSha256 !== after.screenshotSha256 ||
+            proof.afterCapturedAt !== after.capturedAt ||
+            proof.beforeManifestSha256 !== digest(await fs.readFile(beforePath)) ||
+            proof.afterManifestSha256 !== digest(await fs.readFile(afterPath)) ||
+            proof.startScreenshotSha256 !== digest(await fs.readFile(path.join(root, idleId + '.idle-start.png'))) ||
+            proof.requestOpen !== false || proof.domMutations !== 0 ||
+            proof.userEvents !== 0 || proof.unchangedForMs < 5000) {
+          throw new Error('Idle proof replay disagrees with verified Interceptor captures');
+        }
+        return output({ ...proof, idleProofPath: proofPath,
+          idleProofSha256: digest(priorBytes), after, reused: true });
+      }
+      for (const file of [afterPath, path.join(root, afterSourceId + '.png'),
+        path.join(root, afterSourceId + '.snapshot.txt'), path.join(root, idleId + '.idle-start.png')]) {
+        try { await fs.access(file); throw new Error('Incomplete idle capture already exists: ' + file); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      const tab = await selected(before.url, false);
+      if (safeUrl(tab.url, allowedOrigins) !== before.url ||
+          (before.fullUrlSha256 && digest(Buffer.from(tab.url)) !== before.fullUrlSha256)) {
+        throw new Error('Managed tab URL, including query, differs from the prior capture');
+      }
+      // The CLI's passive traffic log contains completed traffic, but does not
+      // attest to requests still open. Attach read-only CDP only for this proof.
+      if (!settings.idleCdpUrl) {
+        throw new Error('Interceptor idle verification requires interceptor.idleCdpUrl for in-flight request evidence');
+      }
+      const cdpUrl = new URL(settings.idleCdpUrl);
+      if (!['http:', 'ws:'].includes(cdpUrl.protocol) ||
+          !['127.0.0.1', 'localhost', '[::1]'].includes(cdpUrl.hostname)) {
+        throw new Error('idleCdpUrl must be a loopback HTTP or WebSocket endpoint');
+      }
+      if (!idleCdpBrowser) idleCdpBrowser = await chromium.connectOverCDP(settings.idleCdpUrl);
+      const pages = idleCdpBrowser.contexts().flatMap((context) => context.pages())
+        .filter((candidate) => candidate.url() === tab.url);
+      if (pages.length !== 1) {
+        throw new Error('CDP cannot uniquely identify the Interceptor managed tab; idle state is unverified');
+      }
+      const page = pages[0];
+      const pending = new Set();
+      let lastNetworkActivity = 0;
+      const onRequest = (request) => { pending.add(request); lastNetworkActivity = Date.now(); };
+      const onSettled = (request) => { pending.delete(request); lastNetworkActivity = Date.now(); };
+      page.on('request', onRequest);
+      page.on('requestfinished', onSettled);
+      page.on('requestfailed', onSettled);
+      const token = idleId + '-' + Math.random().toString(36).slice(2);
+      const temporaryStart = path.join(root, idleId + '.' + process.pid + '.start-tmp.png');
+      const temporaryAfter = path.join(root, idleId + '.' + process.pid + '.after-tmp.png');
+      async function screenshot(file) {
+        await writeExclusive(file, Buffer.alloc(0));
+        await command('screenshot', ['--out', file], { json: false });
+        const bytes = await fs.readFile(file);
+        if (!bytes.length) throw new Error('Interceptor wrote an empty idle screenshot');
+        return bytes;
+      }
+      try {
+        await page.waitForLoadState('networkidle', { timeout: 10_000 });
+        pending.clear();
+        const initial = redactText(JSON.stringify(await command('read', ['--full']), null, 2));
+        if (digest(Buffer.from(initial)) !== before.snapshotSha256) {
+          throw new Error('Live Interceptor tree differs from the prior capture');
+        }
+        const startImage = await screenshot(temporaryStart);
+        if ((await current()).url !== tab.url || page.url() !== tab.url) {
+          throw new Error('Managed tab navigated before idle verification');
+        }
+        await page.evaluate((probeToken) => {
+          if (window.__questIdleProbe) throw new Error('Another idle proof is running');
+          const probe = { token: probeToken, mutations: 0, events: 0,
+            scrollX: window.scrollX, scrollY: window.scrollY,
+            width: window.innerWidth, height: window.innerHeight };
+          const observer = new MutationObserver((records) => { probe.mutations += records.length; });
+          observer.observe(document.documentElement, {
+            subtree: true, childList: true, attributes: true, characterData: true,
+          });
+          const mark = () => { probe.events++; };
+          const events = ['click', 'pointerdown', 'keydown', 'input', 'change', 'submit', 'scroll', 'resize'];
+          for (const event of events) window.addEventListener(event, mark, true);
+          probe.stop = () => {
+            observer.disconnect();
+            for (const event of events) window.removeEventListener(event, mark, true);
+          };
+          window.__questIdleProbe = probe;
+        }, token);
+        const start = Date.now();
+        await page.waitForTimeout(5250);
+        if ((await current()).url !== tab.url || page.url() !== tab.url) {
+          throw new Error('Managed tab navigated during idle verification');
+        }
+        const final = redactText(JSON.stringify(await command('read', ['--full']), null, 2));
+        const finalImage = await screenshot(temporaryAfter);
+        const endedAtMs = Date.now();
+        const probe = await page.evaluate((probeToken) => {
+          const value = window.__questIdleProbe;
+          if (!value || value.token !== probeToken) throw new Error('Idle probe was lost');
+          const result = { mutations: value.mutations, events: value.events,
+            scrollX: window.scrollX, scrollY: window.scrollY,
+            width: window.innerWidth, height: window.innerHeight,
+            initialScrollX: value.scrollX, initialScrollY: value.scrollY,
+            initialWidth: value.width, initialHeight: value.height };
+          value.stop(); delete window.__questIdleProbe;
+          return result;
+        }, token);
+        const unchangedForMs = endedAtMs - start;
+        if ((await current()).url !== tab.url || page.url() !== tab.url ||
+            unchangedForMs < 5000 || unchangedForMs > 30_000 ||
+            probe.mutations !== 0 || probe.events !== 0 ||
+            probe.scrollX !== probe.initialScrollX || probe.scrollY !== probe.initialScrollY ||
+            probe.width !== probe.initialWidth || probe.height !== probe.initialHeight ||
+            digest(Buffer.from(final)) !== before.snapshotSha256 ||
+            digest(finalImage) !== digest(startImage) ||
+            pending.size !== 0 || endedAtMs - lastNetworkActivity < 1000) {
+          throw new Error('View changed or a request remained open during idle verification');
+        }
+        const recorded = await current();
+        const capturedAt = new Date(endedAtMs).toISOString();
+        const startScreenshotPath = path.join(root, idleId + '.idle-start.png');
+        const screenshotPath = path.join(root, afterSourceId + '.png');
+        const snapshotPath = path.join(root, afterSourceId + '.snapshot.txt');
+        await writeExclusive(startScreenshotPath, startImage);
+        await writeExclusive(screenshotPath, finalImage);
+        await writeExclusive(snapshotPath, final);
+        const after = {
+          sourceId: afterSourceId, url: before.url,
+          title: preview(recorded.title ?? '').slice(0, 200) || 'Untitled page',
+          capturedAt, screenshotPath, screenshotSha256: digest(finalImage),
+          snapshotPath, snapshotSha256: digest(Buffer.from(final)),
+          browserBackend: 'interceptor', fullUrlSha256: digest(Buffer.from(tab.url)),
+        };
+        const afterBytes = Buffer.from(JSON.stringify(after, null, 2) + '\n');
+        await writeExclusive(afterPath, afterBytes);
+        const proof = {
+          sourceJobId, idleId, beforeSourceId, afterSourceId, url: before.url,
+          startedAt: new Date(start).toISOString(), afterCapturedAt: capturedAt,
+          unchangedForMs, requestOpen: false, domMutations: 0, userEvents: 0,
+          beforeSnapshotSha256: before.snapshotSha256, afterSnapshotSha256: after.snapshotSha256,
+          startScreenshotSha256: digest(startImage), afterScreenshotSha256: digest(finalImage),
+          beforeManifestSha256: digest(await fs.readFile(beforePath)),
+          afterManifestSha256: digest(afterBytes), browserBackend: 'interceptor',
+          fullUrlSha256: digest(Buffer.from(tab.url)),
+        };
+        const proofBytes = Buffer.from(JSON.stringify(proof, null, 2) + '\n');
+        await writeExclusive(proofPath, proofBytes);
+        return output({ ...proof, idleProofPath: proofPath,
+          idleProofSha256: digest(proofBytes),
+          after: { ...after, preview: preview(final), reused: false }, reused: false });
+      } finally {
+        try {
+          await page.evaluate((probeToken) => {
+            const value = window.__questIdleProbe;
+            if (value?.token === probeToken) { value.stop(); delete window.__questIdleProbe; }
+          }, token);
+        } catch { /* A navigation may have destroyed the probe. */ }
+        page.off('request', onRequest);
+        page.off('requestfinished', onSettled);
+        page.off('requestfailed', onSettled);
+        await fs.rm(temporaryStart, { force: true });
+        await fs.rm(temporaryAfter, { force: true });
+      }
+    },
+  });
+
   const listLinks = defineTool({
     name: 'list_scoped_links',
     description: 'List visible same-origin links from the mapper-owned tab. Query and fragment values and external links are omitted.',
@@ -441,7 +636,7 @@ export function createInterceptorBrowserExtension(config, { run = defaultRun } =
   });
 
   const extension = defineExtension({ name: 'quest-browser-interceptor',
-    tools: [listPages, listLinks, queryElements, observe, interact] });
+    tools: [listPages, listLinks, queryElements, observe, verifyIdle, interact] });
   Object.defineProperty(extension, 'close', { value: async () => { /* Preserve the managed tab for review. */ } });
   return extension;
 }
