@@ -10,6 +10,13 @@ page of previously captured hints; re-query the live managed tab for a short-liv
 element reference before acting. Prioritize a few distinct controls per slice, then
 report the remaining leads so the coordinator can request another verified page.
 Do not assume the first page or a route/tab case exhausts the UI.
+For a delegated controlPage, choose at least one enabled, unattempted lead
+that remains visible on the live page. Either capture before, act once,
+capture after and record the receipt, or report its exact control key and
+a finite blocker: not_visible_now, disabled_now, requires_unknown_value,
+final_external_or_irreversible_effect, unresolved_element, or
+capture_or_record_failure. A fresh observation without a receipt is not
+an attempted action. Do not silently mark that page complete.
 
 For each action, capture before, interact once, capture after, compare the visible
 tree and screenshot even when the URL stays the same, and record the receipt. A
