@@ -5,7 +5,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { obj, str } from "@earendil-works/pi-schema";
 import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, ToolResultEntry } from "@earendil-works/pi-durable";
-import { createCoordinatorExtension, createGoalCoordinatorExtension, createGoalReviewerCoordinatorExtension, createGoalCaidoCoordinatorExtension, CaidoJobDoc, ReviewerJobDoc, runMappingGoal, validateGoal } from "../coordinator.mjs";
+import { createCoordinatorExtension, createGoalCoordinatorExtension, createGoalReviewerCoordinatorExtension, createGoalCaidoCoordinatorExtension, CaidoJobDoc, ReviewerJobDoc, runMappingGoal, validateGoal, waitForGoalWithDeadline, GoalDeadlineExceeded } from "../coordinator.mjs";
 import { createDynamicMapperExtension } from "../mapper-dynamic.mjs";
 
 test("coordinator delegates once to an isolated mapper conversation", async () => {
@@ -410,4 +410,32 @@ test('goal blocks before Pi initialization when the Interceptor context is absen
     return true;
   });
   assert.equal(initialized, false);
+});
+
+
+test('mapping deadline aborts the owned Pi work before reporting timeout', async () => {
+  let abortStarted = false;
+  let abortFinished = false;
+  let settle;
+  const waiting = new Promise((resolve) => { settle = resolve; });
+  const root = { abort: async () => {
+    abortStarted = true;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    abortFinished = true;
+    settle({ status: 'unanswered' });
+  } };
+  await assert.rejects(waitForGoalWithDeadline(root,
+    { wait: async () => waiting }, BACKGROUND_CONTEXT, 10),
+  (error) => error instanceof GoalDeadlineExceeded && error.timeoutMs === 10);
+  assert.equal(abortStarted, true);
+  assert.equal(abortFinished, true);
+});
+
+test('completed mapping goal does not abort its Pi conversation', async () => {
+  let aborted = false;
+  const settled = await waitForGoalWithDeadline(
+    { abort: async () => { aborted = true; } },
+    { wait: async () => ({ status: 'done' }) }, BACKGROUND_CONTEXT, 1000);
+  assert.equal(settled.status, 'done');
+  assert.equal(aborted, false);
 });
