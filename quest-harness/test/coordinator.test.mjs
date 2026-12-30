@@ -5,7 +5,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { obj, str } from "@earendil-works/pi-schema";
 import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, ToolResultEntry } from "@earendil-works/pi-durable";
-import { createCoordinatorExtension, createGoalCoordinatorExtension, createGoalReviewerCoordinatorExtension, createGoalCaidoCoordinatorExtension, CaidoJobDoc, ReviewerJobDoc, runMappingGoal, validateGoal, waitForGoalWithDeadline, GoalDeadlineExceeded } from "../coordinator.mjs";
+import { createCoordinatorExtension, createGoalCoordinatorExtension, createGoalCaseFollowupExtension, createGoalReviewerCoordinatorExtension, createGoalCaidoCoordinatorExtension, CaidoJobDoc, ReviewerJobDoc, runMappingGoal, validateGoal, waitForGoalWithDeadline, GoalDeadlineExceeded } from "../coordinator.mjs";
 import { createDynamicMapperExtension } from "../mapper-dynamic.mjs";
 
 test("coordinator delegates once to an isolated mapper conversation", async () => {
@@ -170,6 +170,20 @@ test('main Pi coordinator chooses and delegates two distinct slices from scope i
   } finally {
     await harness.close(context);
   }
+});
+
+test('case follow-up inspection is bound to validated domains before run ID creation', async () => {
+  const extension = createGoalCaseFollowupExtension(
+    { domains: ['fixture.example'] },
+    async (domain) => ({ domain, observedUnmapped: 1, scannedComplete: true,
+      routes: { proposal: { count: 1 } } }));
+  const tool = extension.tools.find((item) => item.name === 'inspect_case_followups');
+  assert.ok(tool);
+  const result = await tool.execute({ domain: 'fixture.example' });
+  const queue = JSON.parse(result.output[0].text);
+  assert.equal(queue.domain, 'fixture.example');
+  assert.equal(queue.routes.proposal.count, 1);
+  await assert.rejects(tool.execute({ domain: 'outside.example' }), /outside the declared goal/);
 });
 
 test('domain-only goal bootstraps from browser evidence and then maps its discovered case', async () => {
