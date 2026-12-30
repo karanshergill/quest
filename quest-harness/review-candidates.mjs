@@ -1,6 +1,6 @@
 import { readGapDiagnostics } from './gap-diagnostics.mjs';
 
-const CLAIM = /^claim:map_(?:presence|transition)_[a-f0-9]{24}$/;
+const CLAIM = /^claim:map_(?:presence|transition|feature)_[a-f0-9]{24}$/;
 const ID = /^[a-z][a-z0-9_]{0,79}$/;
 
 /**
