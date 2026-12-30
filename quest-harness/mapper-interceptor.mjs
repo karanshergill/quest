@@ -101,6 +101,138 @@ async function writeAtomic(file, content) {
 }
 
 /**
+ * Read-only readiness snapshot. It inspects existing Interceptor contexts and
+ * tabs, and the loopback CDP version endpoint. It never opens or navigates a
+ * page, reads its content, proves login, or changes the browser profile.
+ */
+export async function inspectInterceptorReadiness(config, {
+  run = defaultRun, fetchImpl = fetch,
+} = {}) {
+  const settings = config.browser?.interceptor ?? config.interceptor ?? {};
+  const origins = config.browser?.allowedOrigins ?? config.allowedOrigins;
+  if (!Array.isArray(origins) || !origins.length) {
+    throw new Error('Browser preflight requires exact allowedOrigins');
+  }
+  const allowedOrigins = new Set(origins.map((value) => new URL(value).origin));
+  const report = {
+    backend: 'interceptor', status: 'ready', contextCount: 0, scopedTabCount: 0,
+    blockers: [], limitations: [], idleCdp: { status: 'not_configured' },
+  };
+  const block = (code, detail) => report.blockers.push({ code, detail });
+  const limit = (code, detail) => report.limitations.push({ code, detail });
+  const executable = settings.executable ?? 'interceptor';
+  let entries;
+  try {
+    const result = unwrap(await run(executable, ['contexts', '--json']), 'contexts');
+    entries = Array.isArray(result) ? result : result.contexts ?? result.items;
+    if (!Array.isArray(entries)) throw new Error('Missing context list');
+  } catch {
+    block('interceptor_unavailable', 'Interceptor context listing failed; check its daemon and browser extension');
+    entries = [];
+  }
+  const ids = [...new Set(entries.map((item) => typeof item === 'string' ? item : item?.id)
+    .filter((item) => typeof item === 'string' && item.trim()))];
+  report.contextCount = ids.length;
+  if (!ids.length && !report.blockers.length) {
+    block('no_connected_context', 'Interceptor has no connected Chromium context');
+  }
+  const byContext = new Map();
+  if (ids.length) {
+    for (const id of ids) {
+      try {
+        const result = unwrap(await run(executable, ['tabs', '--json', '--context', id]), 'tabs');
+        const tabs = Array.isArray(result) ? result : result.tabs;
+        if (!Array.isArray(tabs)) throw new Error('Missing tab list');
+        byContext.set(id, tabs);
+      } catch {
+        block('tab_inventory_unavailable', 'Interceptor could not list tabs in a connected Chromium context');
+        break;
+      }
+    }
+  }
+  const scoped = (tabs) => tabs.filter((item) => {
+    try { return allowedOrigins.has(new URL(item.url).origin); } catch { return false; }
+  });
+  if (byContext.size === ids.length && ids.length) {
+    const contextsWithScopedTabs = ids.filter((id) => scoped(byContext.get(id)).length);
+    const selected = settings.contextId
+      ? (ids.includes(settings.contextId) ? settings.contextId : null)
+      : contextsWithScopedTabs.length === 1 ? contextsWithScopedTabs[0]
+        : (ids.length === 1 ? ids[0] : null);
+    if (settings.contextId && !selected) {
+      block('configured_context_missing', 'The configured Interceptor context is not connected');
+    } else if (!settings.contextId && contextsWithScopedTabs.length > 1) {
+      block('multiple_scoped_contexts', 'More than one Chromium context has in-scope tabs; select a profile lane');
+    } else if (!selected) {
+      block('ambiguous_context', 'Multiple Chromium contexts lack a unique in-scope tab; select a profile lane');
+    }
+    if (selected) {
+      const tabs = byContext.get(selected);
+      report.scopedTabCount = scoped(tabs).length;
+      if (!report.scopedTabCount) {
+        limit('no_scoped_tab', 'No in-scope tab is open; the mapper can open a managed tab at the supplied domain');
+      }
+      const ownGroup = settings.group;
+      if (ownGroup) {
+        const owned = tabs.filter((item) => item.managed &&
+          (item.group?.label ?? item.group) === ownGroup);
+        for (const item of owned) {
+          let origin;
+          try { origin = new URL(item.url).origin; } catch { origin = 'invalid URL'; }
+          if (!allowedOrigins.has(origin)) {
+            block('managed_tab_outside_scope',
+              'An existing mapper-owned tab is outside the supplied scope at ' + origin +
+              '; a login redirect or another scope boundary may need a user session');
+          }
+        }
+      }
+      if (settings.authProbe) {
+        limit('auth_not_verified', 'A read-only preflight cannot verify the configured signed-in page');
+      }
+    }
+  }
+
+  if (settings.idleCdpUrl) {
+    try {
+      const cdp = new URL(settings.idleCdpUrl);
+      if (!['http:', 'ws:'].includes(cdp.protocol) ||
+          !['127.0.0.1', 'localhost', '[::1]'].includes(cdp.hostname) ||
+          cdp.username || cdp.password) {
+        throw new Error('CDP must be a loopback HTTP or WebSocket endpoint');
+      }
+      const versionUrl = new URL('/json/version', cdp);
+      versionUrl.protocol = 'http:';
+      const response = await fetchImpl(versionUrl, {
+        headers: { accept: 'application/json' }, signal: AbortSignal.timeout(3_000),
+      });
+      if (!response.ok) throw new Error('CDP version endpoint failed');
+      const version = await response.json();
+      if (typeof version?.webSocketDebuggerUrl !== 'string') {
+        throw new Error('CDP browser endpoint was absent');
+      }
+      report.idleCdp = { status: 'reachable' };
+    } catch {
+      report.idleCdp = { status: 'unavailable' };
+      limit('idle_cdp_unavailable',
+        'The configured loopback CDP idle observer is unavailable; timed idle proof cannot be asserted');
+    }
+  } else {
+    limit('idle_cdp_not_configured',
+      'No CDP idle observer is configured; timed idle proof cannot be asserted');
+  }
+  report.status = report.blockers.length ? 'blocked' : 'ready';
+  return report;
+}
+
+export class BrowserReadinessError extends Error {
+  constructor(report) {
+    super('Browser preflight blocked: ' + report.blockers.map((item) => item.code).join(', '));
+    this.name = 'BrowserReadinessError';
+    this.report = report;
+  }
+}
+
+/**
  * Use Interceptor in an existing Chromium profile. The mapper owns a named
  * background tab group and never acts on a person's foreground tab. A profile
  * match does not establish whether the person is signed in.
