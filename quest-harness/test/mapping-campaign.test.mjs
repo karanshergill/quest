@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { structuralSignature, evidenceEffortSignature,
+import { structuralSignature, evidenceEffortSignature, mappingEvidenceCounts,
   summarizeCampaignInventories, runMappingCampaign } from '../mapping-campaign.mjs';
 
 function inventory(status = 'observed_unmapped', candidate = 1) {
@@ -249,4 +249,66 @@ test('campaign progress reports only bounded phase and round status', async () =
   for (const event of events) {
     assert.deepEqual(Object.keys(event).sort(), ['phase', 'round', 'status']);
   }
+});
+
+test('two control-focused goals without recorded actions stop with an explicit blocker', async () => {
+  const current = inventory('observed_unmapped', 0);
+  current.inventory.gaps = { number: 1,
+    byKind: [{ kind: 'untried controls', count: 1 }] };
+  current.inventory.checkMap = { number: 0 };
+  current.inventory.frontier.observationsTotal = 2;
+  current.inventory.frontier.interactionsTotal = 0;
+  current.inventory.frontier.controls = { status: 'verified_leads',
+    routeCount: 1, truncated: true, routes: [{ key: '/', controls: [{
+      key: 'control_1', disabled: false, attemptedReceiptCount: 0,
+    }] }] };
+  assert.deepEqual(mappingEvidenceCounts([current]),
+    { observations: 2, actions: 0 });
+  const focus = [];
+  const result = await runMappingCampaign({ ...config,
+    maxMappingRounds: 5, maxIdleMappingRounds: 4,
+    maxControlFocusMisses: 2, campaignReview: false,
+    campaignCaseReview: false }, {
+    map: async (settings) => {
+      focus.push(settings.controlFocus);
+      return { status: 'done', inventories: [current] };
+    },
+    readInventories: async () => [current],
+  });
+  assert.deepEqual(focus, [false, true, true]);
+  assert.equal(result.status, 'control_followup_blocked');
+  assert.equal(result.stopAssessment.scopedWorkExhausted, false);
+  assert.deepEqual(result.rounds.map((round) => round.newRecordedActions), [0, 0, 0]);
+  assert.equal(result.rounds[1].controlFollowupBlocker, 'no_new_recorded_action_evidence');
+  assert.equal(result.rounds[2].controlFollowupBlocker, 'no_new_recorded_action_evidence');
+});
+
+test('a recorded action clears the control follow-up miss counter', async () => {
+  let current = inventory('observed_unmapped', 0);
+  current.inventory.gaps = { number: 1,
+    byKind: [{ kind: 'untried controls', count: 1 }] };
+  current.inventory.checkMap = { number: 0 };
+  current.inventory.frontier.controls = { status: 'verified_leads',
+    routeCount: 1, truncated: true, routes: [{ key: '/', controls: [{
+      key: 'control_1', disabled: false, attemptedReceiptCount: 0,
+    }] }] };
+  const focus = [];
+  const result = await runMappingCampaign({ ...config,
+    maxMappingRounds: 2, maxIdleMappingRounds: 2,
+    campaignReview: false, campaignCaseReview: false }, {
+    map: async (settings) => {
+      focus.push(settings.controlFocus);
+      if (focus.length === 2) {
+        const next = structuredClone(current);
+        next.inventory.frontier.interactionsTotal = 1;
+        current = next;
+      }
+      return { status: 'done', inventories: [current] };
+    },
+    readInventories: async () => [current],
+  });
+  assert.deepEqual(focus, [false, true]);
+  assert.equal(result.rounds[1].newRecordedActions, 1);
+  assert.equal(result.rounds[1].controlFollowupBlocker, null);
+  assert.equal(result.status, 'budget_exhausted');
 });
