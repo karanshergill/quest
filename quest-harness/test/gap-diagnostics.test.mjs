@@ -134,7 +134,7 @@ test('waiting-review gaps identify unlinked claims and unresolved prior decision
   } });
   assert.equal(calls, 2);
   assert.deepEqual(result.items.map((item) => item.reasonCode),
-    ['claim_not_case_linked', 'prior_review_unresolved']);
+    ['unlinked_claim_review_pending', 'prior_review_unresolved']);
   assert.deepEqual(result.items.map((item) => item.disposition),
-    ['evidence_processing', 'review_blocked']);
+    ['review_backlog', 'review_blocked']);
 });
