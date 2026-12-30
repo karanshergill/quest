@@ -662,7 +662,8 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
   const inventory = await inventoryReader({ ...config, applicationId: plan.applicationId,
     contextId: plan.contextId, scopeId: plan.scopeId, allowedOrigin: parsed.origin,
     evidenceRoot });
-  const scopedConfig = { ...config, evidenceRoot };
+  // Queue readers use string URL operations; the export SQL reader retains its URL object.
+  const scopedConfig = { ...config, url: config.url.href, evidenceRoot };
   const [gapDiagnostics, proposalQueue, contractQueue] = await Promise.all([
     gapReader({ ...scopedConfig, applicationId: plan.applicationId,
       scopeId: plan.scopeId, contextId: plan.contextId, allowedOrigin: parsed.origin }),
