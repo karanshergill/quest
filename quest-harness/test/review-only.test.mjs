@@ -152,10 +152,14 @@ test('bounded review sweep carries dispatch exclusions between fresh Pi goals', 
       return seen.length === 1 ?
         { status: 'done', runId: 'goal_one', reviewsDelegated: 1,
           delegatedClaimIds: [first], inventories: [
-            { domain: 'fixture.example', inventory: { reviewQueue: { eligible: 1 } } }] } :
+            { domain: 'fixture.example', inventory: { reviewQueue: { eligible: 1, delegatedThisGoal: 1, deferredFromPriorGoals: 0,
+              candidatesTotal: 2, allEligibleCount: 1, priorityEligible: 0,
+              previouslyDecided: 0 } } }] } :
         { status: 'done', runId: 'goal_two', reviewsDelegated: 1,
           delegatedClaimIds: [second], inventories: [
-            { domain: 'fixture.example', inventory: { reviewQueue: { eligible: 0 } } }] };
+            { domain: 'fixture.example', inventory: { reviewQueue: { eligible: 0, delegatedThisGoal: 1, deferredFromPriorGoals: 1,
+              candidatesTotal: 2, allEligibleCount: 0, priorityEligible: 0,
+              previouslyDecided: 0 } } }] };
     },
   });
   assert.deepEqual(seen, [[prior], [prior, first]]);
@@ -164,6 +168,8 @@ test('bounded review sweep carries dispatch exclusions between fresh Pi goals', 
   assert.equal(result.dispatchesUnique, 2);
   assert.deepEqual(result.dispatchedClaimIds, [first, second]);
   assert.equal(result.remainingEligible, 0);
+  assert.equal(result.deferredCandidateCount, 2);
+  assert.equal(result.goals[1].queues[0].deferredFromPriorGoals, 1);
 });
 
 test('review sweep stops on repeated idle and rejects an invalid dispatch ledger', async () => {
