@@ -189,7 +189,8 @@ test('review queue includes unlinked same-context mapper evidence but never acce
     ]);
     if (calls.length === 2) return sqlReply([
       [], { db_ready: false, total: 0 },
-      { number: 2, by_kind: [{ gap: 'unclassified occurrence', number: 2 }], gaps: [] },
+      { number: 1, by_kind: [{ gap: 'unclassified occurrence', number: 1 }],
+        gaps: [{ gap: 'unclassified occurrence', id: 'ui_observation:unlinked' }] },
       { number: 0, rules_checked: 1 },
       [presence, feature, transition, foreign, artifactOnly].map((id) => ({ id })),
     ]);
