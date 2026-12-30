@@ -185,3 +185,24 @@ test('review exception yields a bounded partial campaign summary', async () => {
   assert.equal(result.rounds[0].inventoryRefresh, 'fresh');
   assert.equal(result.inventory[0].statuses.reconciled, 1);
 });
+
+test('review-only residual drains without another mapper browser dispatch', async () => {
+  const current = inventory('reconciled', 1);
+  current.inventory.gaps = { number: 1,
+    byKind: [{ kind: 'waiting for review', count: 1 }] };
+  current.inventory.checkMap = { number: 0 };
+  current.inventory.frontier.controls.status = 'empty';
+  let maps = 0, reviews = 0;
+  const result = await runMappingCampaign({ ...config, maxMappingRounds: 2,
+    maxIdleMappingRounds: 1 }, {
+    readInventories: async () => [current],
+    map: async () => { maps++; return { status: 'done', inventories: [current] }; },
+    review: async () => { reviews++; return { status: 'done', reviewsDelegated: 0 }; },
+    caseReview: async () => ({ status: 'done' }),
+  });
+  assert.equal(maps, 0);
+  assert.equal(reviews, 1);
+  assert.equal(result.rounds[0].mappingStatus, 'skipped_review_backlog');
+  assert.equal(result.stopAssessment.reason, 'independent_review_backlog');
+});
+
