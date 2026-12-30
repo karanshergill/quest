@@ -356,3 +356,51 @@ test('campaign reports browser preflight blockers with a fresh inventory and no 
   assert.deepEqual(result.rounds[0].browserReadiness, report);
   assert.equal(result.rounds[0].inventoryRefresh, 'fresh');
 });
+
+test('new or reclassified gaps do not count as structural progress', async () => {
+  let current = inventory('observed_unmapped', 0);
+  current.inventory.gaps = { number: 1,
+    byKind: [{ kind: 'unsettled state', count: 1 }] };
+  let mapped = 0;
+  const result = await runMappingCampaign({ ...config,
+    maxMappingRounds: 5, maxIdleMappingRounds: 2,
+    campaignReview: false, campaignCaseReview: false }, {
+    map: async () => {
+      mapped++;
+      current.inventory.gaps = mapped === 1 ?
+        { number: 2, byKind: [{ kind: 'unsettled state', count: 2 }] } :
+        { number: 2, byKind: [{ kind: 'unclassified occurrence', count: 2 }] };
+      return { status: 'done', inventories: [current] };
+    },
+    readInventories: async () => [current],
+  });
+  assert.equal(result.status, 'stalled');
+  assert.equal(mapped, 2);
+  assert.deepEqual(result.rounds.map((round) => round.structuralProgress),
+    [false, false]);
+  assert.deepEqual(result.rounds.map((round) => round.gapCountChange), [1, 0]);
+});
+
+test('verified net gap closure permits another bounded campaign round', async () => {
+  let current = inventory('observed_unmapped', 0);
+  current.inventory.gaps = { number: 2,
+    byKind: [{ kind: 'unsettled state', count: 2 }] };
+  let mapped = 0;
+  const result = await runMappingCampaign({ ...config,
+    maxMappingRounds: 3, maxIdleMappingRounds: 1,
+    campaignReview: false, campaignCaseReview: false }, {
+    map: async () => {
+      mapped++;
+      if (mapped === 1) current.inventory.gaps = { number: 1,
+        byKind: [{ kind: 'unsettled state', count: 1 }] };
+      return { status: 'done', inventories: [current] };
+    },
+    readInventories: async () => [current],
+  });
+  assert.equal(result.status, 'stalled');
+  assert.equal(mapped, 2);
+  assert.equal(result.rounds[0].gapCountChange, -1);
+  assert.equal(result.rounds[0].gapClosureProgress, true);
+  assert.equal(result.rounds[0].structuralProgress, true);
+  assert.equal(result.rounds[1].structuralProgress, false);
+});
