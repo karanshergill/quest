@@ -20,7 +20,7 @@ test('review backlog is separate from current-context mapper leads', () => {
   claimStanding: { candidate: 283 } })]);
   assert.equal(result.scopedWorkExhausted, false);
   assert.equal(result.reason, 'independent_review_backlog');
-  assert.equal(result.domains[0].mapperLeadCount, 0);
+  assert.equal(result.domains[0].mapperLeadSignals, 0);
   assert.equal(result.domains[0].reviewBacklog, 283);
 });
 
