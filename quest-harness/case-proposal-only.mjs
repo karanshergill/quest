@@ -86,27 +86,32 @@ export async function readCaseProposalQueue(config, domain, plan, {
     throw new Error('Scoped case proposal queue is truncated');
   }
   const proposed = new Set(contracts.map((row) => row.source_id));
-  const eligible = [], blockedCounts = {};
+  const eligible = [], blockedCounts = {}, blockedCases = [];
   let observedUnmapped = 0, inspectionFailures = 0;
-  const blocked = (name) => { blockedCounts[name] = (blockedCounts[name] ?? 0) + 1; };
+  const blocked = (item, reasons) => {
+    const codes = [...new Set(reasons.map(safeReason))].sort();
+    for (const code of codes) blockedCounts[code] = (blockedCounts[code] ?? 0) + 1;
+    blockedCases.push({ caseSourceId: item.source_id, caseId: id(item.id),
+      blockers: codes });
+  };
   for (const item of cases) {
     if (item.status !== 'observed_unmapped') continue;
     observedUnmapped++;
     if (!SOURCE.test(item.source_id ?? '')) throw new Error('Unsafe scoped case source ID');
     if (item.contract_ref || proposed.has(item.source_id)) {
-      blocked('already_proposed'); continue;
+      blocked(item, ['already_proposed']); continue;
     }
-    if ((item.map_records ?? []).length) { blocked('case_already_mapped'); continue; }
+    if ((item.map_records ?? []).length) { blocked(item, ['case_already_mapped']); continue; }
     const refs = (item.evidence_refs ?? []).map(id);
     const observationCount = refs.filter((ref) => OBS.test(ref)).length;
     const actionCount = refs.filter((ref) => ACTION.test(ref)).length;
     if (!refs.length || observationCount + actionCount !== refs.length ||
         new Set(refs).size !== refs.length) {
-      blocked('case_evidence_shape_invalid'); continue;
+      blocked(item, ['case_evidence_shape_invalid']); continue;
     }
     if (observationCount > 12 || actionCount > 8 ||
         actionCount !== observationCount - 1) {
-      blocked('evidence_not_one_state_action_path'); continue;
+      blocked(item, ['evidence_not_one_state_action_path']); continue;
     }
     let inputs;
     try {
@@ -118,15 +123,13 @@ export async function readCaseProposalQueue(config, domain, plan, {
       }, item.source_id);
     } catch {
       inspectionFailures++;
-      blocked('input_inspection_failed');
+      blocked(item, ['input_inspection_failed']);
       continue;
     }
     if (!inputs.proposalFeasible) {
       if (inputs.claimInspectionIssues?.some((issue) =>
           issue.reason === 'inspection_unavailable')) inspectionFailures++;
-      for (const entry of new Set(inputs.blockers?.length ? inputs.blockers : ['unknown_blocker'])) {
-        blocked(safeReason(entry));
-      }
+      blocked(item, inputs.blockers?.length ? inputs.blockers : ['unknown_blocker']);
       continue;
     }
     if (inputs.caseId !== id(item.id) || inputs.caseSourceId !== item.source_id ||
@@ -134,7 +137,7 @@ export async function readCaseProposalQueue(config, domain, plan, {
         !inputs.evidenceCounts || inputs.evidenceCounts.observations !== observationCount ||
         inputs.evidenceCounts.actions !== actionCount) {
       inspectionFailures++;
-      blocked('input_case_mismatch');
+      blocked(item, ['input_case_mismatch']);
       continue;
     }
     eligible.push({ caseSourceId: item.source_id, caseId: inputs.caseId,
@@ -144,8 +147,9 @@ export async function readCaseProposalQueue(config, domain, plan, {
   }
   eligible.sort((a, b) => a.evidenceCount - b.evidenceCount ||
     a.caseSourceId.localeCompare(b.caseSourceId));
+  blockedCases.sort((a, b) => a.caseSourceId.localeCompare(b.caseSourceId));
   return { domain, casesTotal: cases.length, observedUnmapped,
-    eligible, blockedCounts, scannedComplete: inspectionFailures === 0,
+    eligible, blockedCounts, blockedCases, scannedComplete: inspectionFailures === 0,
     inspectionFailures, reviewScope: 'proposal of one exact stored UI path only' };
 }
 
@@ -365,3 +369,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exitCode = 1;
   });
 }
+
