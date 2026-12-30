@@ -358,6 +358,8 @@ test('a recorded action clears the control follow-up miss counter', async () => 
       if (focus.length === 2) {
         const next = structuredClone(current);
         next.inventory.frontier.interactionsTotal = 1;
+        next.inventory.frontier.controls.attemptedVerifiedControlCount = 1;
+        next.inventory.frontier.controls.routes[0].controls[0].attemptedReceiptCount = 1;
         current = next;
       }
       return { status: 'done', inventories: [current] };
@@ -366,6 +368,7 @@ test('a recorded action clears the control follow-up miss counter', async () => 
   });
   assert.deepEqual(focus, [false, true]);
   assert.equal(result.rounds[1].newRecordedActions, 1);
+  assert.equal(result.rounds[1].evidenceEffortProgress, true);
   assert.equal(result.rounds[1].controlFollowupBlocker, null);
   assert.equal(result.status, 'budget_exhausted');
 });
