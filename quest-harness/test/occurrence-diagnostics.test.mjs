@@ -86,6 +86,8 @@ test('scoped read reports the exact gap without accepting a claim', async () => 
       { status: 'OK', result: [{ in: UI, out: 'artifact:capture' }] }],
     [{ status: 'OK', result: [] }, { status: 'OK', result: [] }],
     [{ status: 'OK', result: [] }, { status: 'OK', result: [] }],
+    [{ status: 'OK', result: { number: 1,
+      gaps: [{ gap: 'unclassified occurrence', id: UI }] } }],
   ];
   const statements = [];
   const report = await readOccurrenceBlockers({
