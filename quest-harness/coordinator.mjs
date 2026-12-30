@@ -50,7 +50,12 @@ occurrences as separate mapper/evidence-processing leads; waiting-for-review
 claims belong to independent review and cannot be closed by repeated browser
 captures alone. An unsettled state needs a timed no-action recapture or a verified
 actionless transition. An occurrence needs a certain reviewed semantic instance
-link, never a candidate-only relation. If moreStates is true, call
+link, never a candidate-only relation. For an unsettled state, delegate a
+focused mapper slice: it can record presence on both captures and call
+verify_idle_page for a bounded five-second no-action proof. Independently
+review both presence claims, then delegate a follow-up mapper slice to call
+confirm_map_idle with the verified receipt. Candidate claims do not authorize
+at_rest. If moreStates is true, call
 inspect_state_page for that domain with pageToken=start and follow each nextCursor
 to inspect all recorded route and tab keys in the frozen snapshot. Newer captures
 are deferred until the next page sequence. A source_incomplete page is an
