@@ -12,6 +12,12 @@ const RISK = new Set(['disabled', 'consequential', 'input', 'unknown_effect']);
 const STATUS = new Set(['reconciled', 'observed_unmapped', 'unvisited', 'blocked', 'excluded', 'superseded']);
 const SHA = /^[a-f0-9]{64}$/;
 const MAX_INPUT = 20_000_000;
+export const REPORT_RENDERER = 'gap-subject-v1';
+export const LEGACY_REPORT_RENDERERS = Object.freeze(['evidence-trace-v1', 'initial-v1']);
+const GAP_TRACE_GUIDANCE = {
+  [REPORT_RENDERER]: 'For a gap with a record ID, run `node handoff-bundle.mjs trace --bundle /private/review.bundle.gz --id RECORD:ID` with that exact ID. The trace shows matching gap reasons and, when the record is exported, its capture links and related records. A gap-only trace explicitly means no matching evidence record or capture is available in this handoff. Other subjects can be inspected through the graph and case diagnostics.',
+  'evidence-trace-v1': 'For a gap that names an observation, interaction, case, or claim record, run `node handoff-bundle.mjs trace --bundle /private/review.bundle.gz --id RECORD:ID` with that exact record ID to find its captures, linked records, and matching gap reason. Other gap subjects can be inspected through the graph and case diagnostics.',
+};
 
 const rows = (value, cap = 6000) => Array.isArray(value) ? value.slice(0, cap) : [];
 const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -60,7 +66,10 @@ export function verifyHandoff(input) {
 }
 
 /** Render an evidence index. Arbitrary page text, labels, reasons and raw captures are omitted. */
-export function renderMapReport(raw) {
+export function renderMapReport(raw, { renderer = REPORT_RENDERER } = {}) {
+  if (renderer !== REPORT_RENDERER && !LEGACY_REPORT_RENDERERS.includes(renderer)) {
+    throw new Error('Unknown map report renderer');
+  }
   const data = verifyHandoff(raw);
   const inventory = data.inventory ?? {};
   const audit = data.audit ?? {};
@@ -299,7 +308,7 @@ export function renderMapReport(raw) {
         source(item.disposition ?? 'unknown'), safeNote(item.wouldCloseIt), safeNote(item.reason)])),
     completeGapIndex ? 'The diagnostic table includes every gap returned by the scoped reader.' :
       'Gap diagnostic index is incomplete or absent. The table may show only a sample.', '',
-    'For a gap with a record ID, run `node handoff-bundle.mjs trace --bundle /private/review.bundle.gz --id RECORD:ID` with that exact ID. The trace shows matching gap reasons and, when the record is exported, its capture links and related records. A gap-only trace explicitly means no matching evidence record or capture is available in this handoff. Other subjects can be inspected through the graph and case diagnostics.', '',
+    ...(GAP_TRACE_GUIDANCE[renderer] ? [GAP_TRACE_GUIDANCE[renderer], ''] : []),
     ...table(['Proxy audit', 'Value'], [
       ['Status', source(network.status ?? 'unknown')],
       ['Verified metadata artifacts', String(count(network.verifiedArtifacts))],
