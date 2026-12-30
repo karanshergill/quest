@@ -29,7 +29,7 @@ export async function readScopedReviewCandidates(config, {
   for (const item of report.items) {
     if (!CLAIM.test(item.id ?? '')) { unsupported++; continue; }
     candidates.add(item.id);
-    if (item.reasonCode === 'claim_not_case_linked') unlinked++;
+    if (item.reasonCode === 'unlinked_claim_review_pending') unlinked++;
   }
   return { candidateClaimIds: [...candidates].sort(),
     waitingGapCount: report.number,
