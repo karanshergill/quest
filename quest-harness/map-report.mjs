@@ -18,6 +18,7 @@ const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 const knownCount = (value) => Number.isSafeInteger(value) && value >= 0 ? String(value) : 'unknown';
 const record = (value) => RECORD.test(value ?? '') ? value : '[invalid record]';
 const source = (value) => SOURCE.test(value ?? '') ? value : '[redacted]';
+const gapKind = (value) => /^[a-z][a-z_ ]{0,60}$/.test(value ?? '') ? value : '[redacted]';
 const route = (value) => ROUTE.test(value ?? '') ? value : '[invalid route]';
 const choice = (value, choices) => choices.has(value) ? value : 'unknown';
 const mark = (value) => value ? 'yes' : 'no';
@@ -290,10 +291,10 @@ export function renderMapReport(raw) {
         mark(diagnostics.snapshotChanged)],
     ]),
     ...table(['Gap kind', 'Count'], rows(diagnostics?.byKind, 100)
-      .map((item) => [source(item.kind), knownCount(item.count)])),
+      .map((item) => [gapKind(item.kind), knownCount(item.count)])),
     ...table(['Gap kind', 'Record ID', 'Reason code', 'Disposition', 'Would close it', 'Reason'],
       (diagnosticRows ?? rows(gap.sample, 20)).map((item) => [
-        source(item.kind), item.id ? record(item.id) : '—', source(item.reasonCode ?? 'unknown'),
+        gapKind(item.kind), item.id ? record(item.id) : '—', source(item.reasonCode ?? 'unknown'),
         source(item.disposition ?? 'unknown'), safeNote(item.wouldCloseIt), safeNote(item.reason)])),
     completeGapIndex ? 'The diagnostic table includes every gap returned by the scoped reader.' :
       'Gap diagnostic index is incomplete or absent. The table may show only a sample.', '',
