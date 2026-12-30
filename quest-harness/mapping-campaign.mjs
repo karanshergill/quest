@@ -125,15 +125,29 @@ export async function runMappingCampaign(config, {
   propose = runCaseProposalGoal,
   caseReview = runContractReviewGoal,
   readInventories = readCampaignInventories,
+  onProgress = () => {},
 } = {}) {
   const goal = validateGoal(config.goal ?? { domains: config.domains }, config.browser);
   if (!config.surreal || !config.browser?.evidenceRoot) {
     throw new Error('Private SurrealDB and browser evidence settings are required');
   }
   const settings = { ...config, goal: { domains: goal.domains } };
+  // Only phase, round and status are reported; never capture or target content.
+  const emit = (event) => { try { onProgress(event); } catch { /* Telemetry is advisory. */ } };
+  const runPhase = async (round, phase, action) => {
+    emit({ round, phase, status: 'started' });
+    try {
+      const result = await action(settings);
+      emit({ round, phase, status: result?.status ?? 'done' });
+      return result;
+    } catch (error) {
+      emit({ round, phase, status: 'error', errorType: String(error?.name ?? 'Error').slice(0, 80) });
+      throw error;
+    }
+  };
   const maxRounds = bounded(config.maxMappingRounds, 32, 'maxMappingRounds', 64);
   const maxIdle = bounded(config.maxIdleMappingRounds, 2, 'maxIdleMappingRounds', 4);
-  let inventories = await readInventories(settings);
+  let inventories = await runPhase(0, 'inventory', readInventories);
   let signature = structuralSignature(inventories);
   let effort = evidenceEffortSignature(inventories);
   let idle = 0;
@@ -147,9 +161,10 @@ export async function runMappingCampaign(config, {
       endpointClosureStatus: 'not_run', splitReviewStatus: 'not_run', proposalStatus: 'not_run',
       caseReviewStatus: 'not_run', structuralProgress: false,
       evidenceEffortProgress: false, reviewQueueProgress: false };
+    emit({ round: number, phase: 'round', status: 'started' });
     const refreshAfterInterruption = async () => {
       try {
-        inventories = await readInventories(settings);
+        inventories = await runPhase(number, 'inventory', readInventories);
         round.inventoryRefresh = 'fresh';
       } catch {
         round.inventoryRefresh = 'unavailable';
@@ -162,7 +177,7 @@ export async function runMappingCampaign(config, {
       mapped = { status: 'done', inventories };
       round.mappingStatus = 'skipped_review_backlog';
     } else {
-      try { mapped = await map(settings); }
+      try { mapped = await runPhase(number, 'mapping', map); }
       catch (error) {
         round.mappingStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -180,7 +195,7 @@ export async function runMappingCampaign(config, {
       rounds.push(round);
       break;
     }
-    try { inventories = mapped.inventories ?? await readInventories(settings); }
+    try { inventories = mapped.inventories ?? await runPhase(number, 'inventory', readInventories); }
     catch (error) {
       round.errorType = String(error?.name ?? 'Error').slice(0, 80);
       status = 'inventory_error';
@@ -191,7 +206,7 @@ export async function runMappingCampaign(config, {
     if (config.campaignReview !== false && inventories.some((item) =>
       (item.inventory.claimStanding?.candidate ?? 0) > 0)) {
       let reviewed;
-      try { reviewed = await review(settings); }
+      try { reviewed = await runPhase(number, 'claim_review', review); }
       catch (error) {
         round.claimReviewStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -217,7 +232,7 @@ export async function runMappingCampaign(config, {
     if (config.campaignEndpointClosure !== false && inventories.some((item) =>
       (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
       let closed;
-      try { closed = await endpointClosure(settings); }
+      try { closed = await runPhase(number, 'endpoint_closure', endpointClosure); }
       catch (error) {
         round.endpointClosureStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -245,7 +260,7 @@ export async function runMappingCampaign(config, {
     if (config.campaignSplitReview !== false && inventories.some((item) =>
       (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
       let reviewed;
-      try { reviewed = await splitReview(settings); }
+      try { reviewed = await runPhase(number, 'split_review', splitReview); }
       catch (error) {
         round.splitReviewStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -266,7 +281,7 @@ export async function runMappingCampaign(config, {
     if (config.campaignProposal !== false && inventories.some((item) =>
       (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
       let proposed;
-      try { proposed = await propose(settings); }
+      try { proposed = await runPhase(number, 'proposal', propose); }
       catch (error) {
         round.proposalStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -287,7 +302,7 @@ export async function runMappingCampaign(config, {
     if (config.campaignCaseReview !== false && inventories.some((item) =>
       (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
       let reviewed;
-      try { reviewed = await caseReview(settings); }
+      try { reviewed = await runPhase(number, 'case_review', caseReview); }
       catch (error) {
         round.caseReviewStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -336,6 +351,7 @@ export async function runMappingCampaign(config, {
   if (stopAssessment.scopedWorkExhausted && status === 'budget_exhausted') {
     status = 'scoped_evidence_exhausted';
   }
+  emit({ round: rounds.length, phase: 'campaign', status });
   return {
     status, domains: goal.domains, maxRounds, maxIdleRounds: maxIdle,
     rounds, inventory: summarizeCampaignInventories(inventories), stopAssessment,
@@ -354,7 +370,18 @@ async function main() {
     (config.surreal.passwordFile ? (await readFile(config.surreal.passwordFile, 'utf8')).trim() :
       process.env.QUEST_SURREAL_PASSWORD);
   config.goal = { domains: process.argv[3].split(',').map((item) => item.trim()).filter(Boolean) };
-  const result = await runMappingCampaign(config);
+  const started = Date.now();
+  let active = { round: 0, phase: 'initialization' };
+  const report = (event) => {
+    active = { round: event.round, phase: event.phase };
+    process.stderr.write('Quest campaign progress: ' + JSON.stringify({
+      ...event, elapsedSeconds: Math.floor((Date.now() - started) / 1000),
+    }) + '\n');
+  };
+  const heartbeat = setInterval(() => report({ ...active, status: 'waiting' }), 60_000);
+  let result;
+  try { result = await runMappingCampaign(config, { onProgress: report }); }
+  finally { clearInterval(heartbeat); }
   process.stdout.write(JSON.stringify(result) + '\n');
   if (result.status.endsWith('_interrupted') || result.status.endsWith('_error')) process.exitCode = 1;
 }
