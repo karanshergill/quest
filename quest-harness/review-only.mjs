@@ -300,7 +300,8 @@ export async function runReviewSweep(config, {
   if (!Number.isInteger(maxGoals) || maxGoals < 1 || maxGoals > 20) {
     throw new Error('maxGoals must be an integer from 1 to 20');
   }
-  const excluded = new Set(config.reviewExcludedClaimIds ?? []);
+  const initiallyExcluded = new Set(config.reviewExcludedClaimIds ?? []);
+  const excluded = new Set(initiallyExcluded);
   if (excluded.size > MAX_EXCLUSIONS || [...excluded].some((claimId) => !CLAIM.test(claimId))) {
     throw new Error('Invalid bounded review exclusion IDs');
   }
@@ -333,7 +334,8 @@ export async function runReviewSweep(config, {
     if (idle >= 2) { status = 'stalled'; break; }
   }
   return { status, goals, dispatchesUnique: goals.reduce((n, goal) => n + goal.reviewsDelegated, 0),
-    remainingEligible, dispatchedClaimIds: [...excluded].sort(),
+    remainingEligible, dispatchedClaimIds: [...excluded].filter((claimId) =>
+      !initiallyExcluded.has(claimId)).sort(),
     scope: 'case-linked candidate claims; dispatch is not an acceptance decision' };
 }
 
