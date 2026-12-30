@@ -6,7 +6,7 @@ import { arr, obj, str } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 
 const SIMPLE = /^[a-z][a-z0-9_]{0,79}$/;
-const CLAIM = /^claim:map_(?:presence|transition)_[a-f0-9]{24}$/;
+const CLAIM = /^claim:map_(?:presence|transition|feature)_[a-f0-9]{24}$/;
 const EVIDENCE = /^(?:ui_observation|interaction_occurrence):[a-z][a-z0-9_]{0,79}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const SOURCE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
@@ -167,31 +167,41 @@ export async function inspectObservedClaim(rawConfig, claimId) {
   // Case linkage helps coverage bookkeeping, but direct same-context evidence
   // can be independently reviewed before a coverage case references it.
   const coveredIds = sorted(covered.map((row) => id(row.out)));
+  const kind = claimId.startsWith('claim:map_presence_') ? 'presence' :
+    claimId.startsWith('claim:map_feature_') ? 'feature' : 'navigation';
+  const allowedValues = kind === 'feature' ? ['existence', 'name', 'purpose'] :
+    ['existence', 'recognition_note'];
   if (covered.some((row) => row.values === 'all' || !Array.isArray(row.values) ||
-      row.values.some((value) => !['existence', 'recognition_note'].includes(value)))) {
-    throw new Error('Claim covers facts broader than observed existence/recognition');
+      row.values.some((value) => !allowedValues.includes(value)))) {
+    throw new Error('Claim covers facts broader than its narrow observed shape');
   }
-  const kind = claimId.startsWith('claim:map_presence_') ? 'presence' : 'navigation';
   const coveredTables = sorted(coveredIds.map(table));
   if (kind === 'presence') exactly(coveredTables,
     ['instance_of', 'ui_state'], 'Claim coverage');
-  else if (![
+  else if (kind === 'feature') {
+    exactly(coveredTables, ['feature', 'has_screen'], 'Claim coverage');
+    const featureValues = covered.find((row) => table(id(row.out)) === 'feature')?.values;
+    const edgeValues = covered.find((row) => table(id(row.out)) === 'has_screen')?.values;
+    exactly(sorted(featureValues ?? []), ['existence', 'name', 'purpose'], 'Feature values');
+    exactly(sorted(edgeValues ?? []), ['existence'], 'Screen relation values');
+  } else if (![
     'action,leads_to,offers,ui_state',
     'action,leads_to,offers,ui_state,ui_state',
   ].includes(coveredTables.join(','))) {
     throw new Error('Claim coverage is not the expected direct evidence or covered facts');
   }
   const evidenceTables = sorted(evidenceIds.map(table));
-  exactly(evidenceTables, kind === 'presence' ? ['ui_observation'] :
-    ['interaction_occurrence', 'ui_observation', 'ui_observation'], 'Claim support');
+  exactly(evidenceTables, kind === 'navigation' ?
+    ['interaction_occurrence', 'ui_observation', 'ui_observation'] :
+    ['ui_observation'], 'Claim support');
 
   const [observations, interactions, captures] = await sql(config, [
     `SELECT id, application, context, source, source_id, address_shown, observed_at FROM ui_observation WHERE id IN [${evidenceIds.filter((value) => table(value) === 'ui_observation').join(',')}]`,
     kind === 'navigation' ? `SELECT id, application, context, source, source_id, kind, origin, before, after, observed_at FROM interaction_occurrence WHERE id IN [${evidenceIds.filter((value) => table(value) === 'interaction_occurrence').join(',')}]` : 'RETURN []',
     `SELECT in, out, position, content FROM captured_in WHERE in IN [${evidenceIds.join(',')}] LIMIT 20`,
   ].join(';\n') + ';');
-  if (observations.length !== (kind === 'presence' ? 1 : 2) ||
-      interactions.length !== (kind === 'presence' ? 0 : 1)) throw new Error('Evidence records are missing');
+  if (observations.length !== (kind === 'navigation' ? 2 : 1) ||
+      interactions.length !== (kind === 'navigation' ? 1 : 0)) throw new Error('Evidence records are missing');
   const evidence = [...observations, ...interactions];
   for (const row of evidence) if (id(row.application) !== app || id(row.context) !== context || row.source !== 'app_explorer') {
     throw new Error('Evidence belongs to another application/context/source');
@@ -302,6 +312,44 @@ export async function inspectObservedClaim(rawConfig, claimId) {
       receiptSha256: sha,
       beforeUrl: safeUrl(before.address_shown, config.allowedOrigin),
       afterUrl: safeUrl(after.address_shown, config.allowedOrigin) };
+  } else if (kind === 'feature') {
+    const observation = observations[0];
+    const featureId = coveredIds.find((value) => table(value) === 'feature');
+    const edgeId = coveredIds.find((value) => table(value) === 'has_screen');
+    if (!/^ui_observation:map_[a-f0-9]{24}$/.test(id(observation.id)) ||
+        !/^feature:[a-z][a-z0-9_]{0,79}$/.test(featureId) ||
+        !/^has_screen:map_[a-f0-9]{24}$/.test(edgeId)) {
+      throw new Error('Feature has no narrow mapper relation or presence observation');
+    }
+    const presenceId = 'claim:map_presence_' + id(observation.id).slice('ui_observation:map_'.length);
+    const presence = await inspectObservedClaim(config, presenceId);
+    if (presence.kind !== 'presence' || presence.standing !== 'active' ||
+        presence.evidenceIds.length !== 1 || presence.evidenceIds[0] !== id(observation.id)) {
+      throw new Error('Feature screen requires an independently active presence claim');
+    }
+    const stateId = presence.coveredIds.find((value) => table(value) === 'ui_state');
+    const [features, edges, states] = await sql(config, [
+      `SELECT id, application, name, purpose FROM ${featureId}`,
+      `SELECT id, application, in, out FROM ${edgeId}`,
+      `SELECT id, application, parent FROM ${stateId}`,
+    ].join(';\n') + ';');
+    const feature = first(features), edge = first(edges), state = first(states);
+    const screenId = id(edge?.out);
+    if (!/^screen:[a-z][a-z0-9_]{0,79}$/.test(screenId)) {
+      throw new Error('Feature screen ID is not a narrow mapper record');
+    }
+    const [screens] = await sql(config,
+      `SELECT id, application, name FROM ${screenId};`);
+    const screen = first(screens);
+    if (!feature || !edge || !state || !screen ||
+        [feature, edge, state, screen].some((row) => id(row.application) !== app) ||
+        id(edge.in) !== featureId || id(state.parent) !== screenId ||
+        !feature.name || !feature.purpose) {
+      throw new Error('Feature relation is not the observed same-application screen');
+    }
+    definitions = [{ id: featureId, name: redacted(feature.name).slice(0, 120),
+      purpose: redacted(feature.purpose).slice(0, 180) },
+      { id: screenId, name: redacted(screen.name).slice(0, 120) }];
   } else {
     const observation = observations[0];
     const stateId = coveredIds.find((value) => table(value) === 'ui_state');
@@ -343,6 +391,10 @@ export async function acceptObservedClaim(rawConfig, args) {
     if (/^\[(?:email|phone|token|long value)\]$/i.test(quote) ||
         !preview.snapshot.toLowerCase().includes(quote.toLowerCase())) {
       throw new Error('Visible anchor is absent from the verified snapshot preview');
+    }
+    if (review.kind === 'feature' &&
+        quote.toLowerCase() !== review.definitions.find((item) => item.id.startsWith('feature:'))?.name.toLowerCase()) {
+      throw new Error('Feature name is not the independently inspected visible anchor');
     }
   }
   const reason = text(args.reason, 'Review reason', 30, 400);
