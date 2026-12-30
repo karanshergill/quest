@@ -5,7 +5,9 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeDomain, resolveDomainScope } from './mapper-bootstrap.mjs';
-import { readScopeInventory } from './scope-inventory.mjs';
+import { readScopeInventory, readGapDiagnostics } from './scope-inventory.mjs';
+import { readCaseProposalQueue } from './case-proposal-only.mjs';
+import { readCaseContractQueue } from './case-review-only.mjs';
 
 const RECORD = /^[a-z_][a-z0-9_]*:[A-Za-z0-9_]+$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -310,7 +312,8 @@ export async function caidoEvidenceAudit(artifacts, evidenceRoot, origin, config
 
 /** Pure assembly is useful for a browser-free independent reviewer and tests. */
 export async function assembleHandoff({ origin, plan, inventory, rows, evidenceRoot,
-  networkArtifacts = [], caidoConfigured = false, networkTruncated = false }) {
+  networkArtifacts = [], caidoConfigured = false, networkTruncated = false,
+  gapDiagnostics = null, caseDiagnostics = null }) {
   const cases = checkedRows(rows.cases, 'cases', MAX.cases).map((item) => ({
     id: id(item.id), sourceId: scrub(item.source_id, 160), area: scrub(item.area, 100),
     label: scrub(item.label), context: scrub(item.context, 100), status: scrub(item.status, 40),
@@ -645,7 +648,8 @@ export async function assembleHandoff({ origin, plan, inventory, rows, evidenceR
 
 /** Read-only export from one exact domain's autonomous scope. */
 export async function exportHandoff(operator, domain, { resolveScope = resolveDomainScope,
-  inventoryReader = readScopeInventory } = {}) {
+  inventoryReader = readScopeInventory, gapReader = readGapDiagnostics,
+  proposalQueueReader = readCaseProposalQueue, contractQueueReader = readCaseContractQueue } = {}) {
   const parsed = normalizeDomain(domain);
   const config = queryConfig(operator.surreal ?? {});
   const evidenceRoot = operator.browser?.evidenceRoot;
@@ -658,6 +662,19 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
   const inventory = await inventoryReader({ ...config, applicationId: plan.applicationId,
     contextId: plan.contextId, scopeId: plan.scopeId, allowedOrigin: parsed.origin,
     evidenceRoot });
+  const scopedConfig = { ...config, evidenceRoot };
+  const [gapDiagnostics, proposalQueue, contractQueue] = await Promise.all([
+    gapReader({ ...scopedConfig, applicationId: plan.applicationId,
+      scopeId: plan.scopeId, contextId: plan.contextId, allowedOrigin: parsed.origin }),
+    proposalQueueReader(scopedConfig, parsed.hostname, plan),
+    contractQueueReader(scopedConfig, parsed.hostname, plan),
+  ]);
+  if (gapDiagnostics?.scannedComplete !== true ||
+      gapDiagnostics.items?.length !== gapDiagnostics.number ||
+      gapDiagnostics.number !== inventory.gaps?.number) {
+    throw new Error('Gap diagnostics changed or are incomplete; retry frozen handoff export');
+  }
+  const caseDiagnostics = { proposal: proposalQueue, contractReview: contractQueue };
   const [cases, caseSplits, caseContracts, caseContractReviews,
     observations, interactions, features, screens, states, actions] = await Promise.all([
     select(config, `SELECT id, source_id, area, label, context, status, observed_context, derived_from, superseded_by, contract_ref, evidence_refs, map_records, reviewer, reason, checked_at FROM coverage_case WHERE application = ${application} AND scope = ${scope} ORDER BY source_id`, 'cases', MAX.cases),
@@ -706,6 +723,7 @@ export async function exportHandoff(operator, domain, { resolveScope = resolveDo
     throw new Error('Foreign network artifact in scoped evidence');
   }
   return assembleHandoff({ origin: parsed.origin, plan, inventory, evidenceRoot,
+    gapDiagnostics, caseDiagnostics,
     networkArtifacts, networkTruncated, caidoConfigured: Boolean(operator.caido?.url && operator.caido?.patFile),
     rows: { cases, caseSplits, caseContracts, caseContractReviews,
       observations: scopedObservations, interactions: scopedInteractions,
