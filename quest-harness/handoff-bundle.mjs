@@ -383,6 +383,9 @@ function caseBlockerCertificate(data, caseItem) {
     const queue = queues[key];
     if (!queue) return { classification: 'not_exported', scannedComplete: false,
       inspectionFailures: null, blockers: [] };
+    if (caseItem.status !== 'observed_unmapped') return { classification: 'not_in_stage_scope',
+      scannedComplete: Boolean(queue.scannedComplete),
+      inspectionFailures: queue.inspectionFailures ?? null, blockers: [] };
     const blocked = (queue.blockedCases ?? []).find((item) => item.caseId === caseItem.id);
     const eligible = (queue.eligible ?? []).some((item) => item.caseId === caseItem.id);
     return { classification: blocked ? 'blocked' : eligible ? 'eligible' :
