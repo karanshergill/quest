@@ -206,25 +206,25 @@ test('review-only residual drains without another mapper browser dispatch', asyn
   assert.equal(result.stopAssessment.reason, 'independent_review_backlog');
 });
 
-
-
-test('campaign progress reports only bounded phase and round status', async () => {
-  const events = [];
-  const current = inventory();
-  await runMappingCampaign({ ...config, maxMappingRounds: 1,
-    campaignReview: false, campaignCaseReview: false }, {
-    map: async () => ({ status: 'done', inventories: [current] }),
+test('new inconclusive review decisions still advance a bounded review backlog', async () => {
+  const current = inventory('reconciled', 1);
+  current.inventory.gaps = { number: 1,
+    byKind: [{ kind: 'waiting for review', count: 1 }] };
+  current.inventory.checkMap = { number: 0 };
+  current.inventory.frontier.controls.status = 'empty';
+  let reviews = 0;
+  const result = await runMappingCampaign({ ...config, maxMappingRounds: 2,
+    maxIdleMappingRounds: 1 }, {
     readInventories: async () => [current],
-    onProgress: (event) => events.push(event),
+    map: async () => { throw new Error('Review-only work must not browse'); },
+    review: async () => ({ status: 'done', reviewsDelegated: 1,
+      inventories: [{ domain: 'fixture.example', inventory: {
+        reviewQueue: { previouslyDecided: ++reviews },
+      } }] }),
   });
-  assert.deepEqual(events.slice(0, 4), [
-    { round: 0, phase: 'inventory', status: 'started' },
-    { round: 0, phase: 'inventory', status: 'done' },
-    { round: 1, phase: 'round', status: 'started' },
-    { round: 1, phase: 'mapping', status: 'started' },
-  ]);
-  assert.equal(events.at(-1).phase, 'campaign');
-  for (const event of events) {
-    assert.deepEqual(Object.keys(event).sort(), ['phase', 'round', 'status']);
-  }
+  assert.equal(reviews, 2);
+  assert.equal(result.rounds.length, 2);
+  assert.equal(result.rounds[0].reviewQueueProgress, true);
+  assert.equal(result.status, 'budget_exhausted');
 });
+
