@@ -312,3 +312,29 @@ test('a recorded action clears the control follow-up miss counter', async () => 
   assert.equal(result.rounds[1].controlFollowupBlocker, null);
   assert.equal(result.status, 'budget_exhausted');
 });
+
+test('campaign reports browser preflight blockers with a fresh inventory and no Pi rounds spent', async () => {
+  let maps = 0;
+  const report = { backend: 'interceptor', status: 'blocked',
+    blockers: [{ code: 'no_connected_context',
+      detail: 'Interceptor has no connected Chromium context' }],
+    limitations: [{ code: 'idle_cdp_not_configured',
+      detail: 'Timed idle proof is unavailable' }] };
+  const result = await runMappingCampaign(config, {
+    map: async () => {
+      maps++;
+      const error = new Error('Browser preflight blocked');
+      error.name = 'BrowserReadinessError';
+      error.report = report;
+      throw error;
+    },
+    readInventories: async () => [inventory()],
+  });
+  assert.equal(maps, 1);
+  assert.equal(result.status, 'browser_blocked');
+  assert.equal(result.rounds.length, 1);
+  assert.equal(result.rounds[0].mappingStatus, 'blocked');
+  assert.equal(result.rounds[0].mappingRunId, null);
+  assert.deepEqual(result.rounds[0].browserReadiness, report);
+  assert.equal(result.rounds[0].inventoryRefresh, 'fresh');
+});
