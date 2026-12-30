@@ -16,14 +16,17 @@ export function assessCampaignStop(inventories) {
     const controls = frontier.controls ?? {};
     const shownStates = frontier.states ?? [];
     const shownControls = (controls.routes ?? []).flatMap((route) => route.controls ?? []);
+    const unattemptedShownControls = shownControls.filter((control) =>
+      !control.disabled && !count(control.attemptedReceiptCount)).length;
     const leadCounts = {
       statesWithoutCase: shownStates.filter((state) =>
         !(state.caseSourceIds ?? []).length).length,
       unlinkedObservations: count(frontier.unlinkedObservations?.count),
       unlinkedInteractions: count(frontier.unlinkedInteractions?.count),
       unrepresentedObservedStates: count(controls.unrepresentedObservedStates?.count),
-      unattemptedShownControls: shownControls.filter((control) =>
-        !control.disabled && !count(control.attemptedReceiptCount)).length,
+      unattemptedShownControls,
+      unattemptedVerifiedControls: Number.isInteger(controls.unattemptedVerifiedControlCount)
+        ? count(controls.unattemptedVerifiedControlCount) : unattemptedShownControls,
       ambiguousActions: count(controls.ambiguousInteractionCount),
       unsettledStateGaps: gapCount(inventory, 'unsettled state'),
       unclassifiedOccurrenceGaps: gapCount(inventory, 'unclassified occurrence'),
@@ -32,7 +35,8 @@ export function assessCampaignStop(inventories) {
     };
     // The same observation can appear in several lead categories; count
     // categories with work, not fictitious distinct tasks.
-    const mapperLeadSignals = Object.values(leadCounts).filter((n) => n > 0).length;
+    const mapperLeadSignals = Object.entries(leadCounts).filter(([kind, n]) =>
+      kind !== 'unattemptedShownControls' && n > 0).length;
     const review = {
       waitingForReview: gapCount(inventory, 'waiting for review'),
       conflicts: gapCount(inventory, 'conflict'),
@@ -53,8 +57,10 @@ export function assessCampaignStop(inventories) {
         !Array.isArray(inventory.gaps?.byKind),
       evidenceWindowTruncated: Boolean(frontier.truncated),
       statesPaged: Boolean(frontier.moreStates || frontier.statePageNeeded),
-      controlFrontierTruncated: Boolean(controls.truncated || controls.moreRoutes ||
-        controls.moreControls || controls.sourceTruncated),
+      controlFrontierTruncated: Boolean(controls.sourceTruncated ||
+        (typeof controls.verificationTruncated === 'boolean'
+          ? controls.verificationTruncated
+          : controls.truncated || controls.moreRoutes || controls.moreControls)),
       controlVerificationFailed: count(controls.failures?.count) > 0,
       controlSourceUnavailable: !['verified_leads', 'empty'].includes(controls.status),
       capturesNotParsed: count(controls.unparsedCaptureCount) > 0,
@@ -69,6 +75,7 @@ export function assessCampaignStop(inventories) {
       caseBacklog === 0 && otherGapCount === 0 &&
       count(inventory.gaps?.number) === 0 && integrityProblems === 0;
     return { domain, scopedWorkExhausted, mapperLeadSignals, leadCounts,
+      controlDisplayPaged: Boolean(controls.moreRoutes || controls.moreControls),
       reviewBacklog, review, caseBacklog,
       externalBlockers: { verified: 0, blockedCasesWithoutCertificate },
       otherGapCount, integrityProblems,
