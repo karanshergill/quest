@@ -59,6 +59,18 @@ export function evidenceEffortSignature(inventories) {
   }).sort((a, b) => a.domain.localeCompare(b.domain)));
 }
 
+/** Counts only recorded browser evidence; a model's "done" is not an action. */
+export function mappingEvidenceCounts(inventories) {
+  return (inventories ?? []).reduce((counts, { inventory }) => {
+    const frontier = inventory?.frontier ?? {};
+    const observations = frontier.observationsTotal;
+    const actions = frontier.interactionsTotal;
+    counts.observations += Number.isInteger(observations) && observations > 0 ? observations : 0;
+    counts.actions += Number.isInteger(actions) && actions > 0 ? actions : 0;
+    return counts;
+  }, { observations: 0, actions: 0 });
+}
+
 export function summarizeCampaignInventories(inventories) {
   return inventories.map(({ domain, inventory }) => {
     const frontier = inventory.frontier ?? {};
@@ -147,6 +159,10 @@ export async function runMappingCampaign(config, {
   };
   const maxRounds = bounded(config.maxMappingRounds, 32, 'maxMappingRounds', 64);
   const maxIdle = bounded(config.maxIdleMappingRounds, 2, 'maxIdleMappingRounds', 4);
+  const maxControlFocusMisses = bounded(config.maxControlFocusMisses, 2,
+    'maxControlFocusMisses', 4);
+  let controlFocusNext = false;
+  let consecutiveControlFocusMisses = 0;
   let inventories = await runPhase(0, 'inventory', readInventories);
   let signature = structuralSignature(inventories);
   let effort = evidenceEffortSignature(inventories);
@@ -160,7 +176,9 @@ export async function runMappingCampaign(config, {
       mappingRunId: null, claimReviewStatus: 'not_run',
       endpointClosureStatus: 'not_run', splitReviewStatus: 'not_run', proposalStatus: 'not_run',
       caseReviewStatus: 'not_run', structuralProgress: false,
-      evidenceEffortProgress: false, reviewQueueProgress: false };
+      evidenceEffortProgress: false, reviewQueueProgress: false,
+      controlFocusRequested: false, newObservations: 0, newRecordedActions: 0,
+      controlFollowupBlocker: null };
     emit({ round: number, phase: 'round', status: 'started' });
     const refreshAfterInterruption = async () => {
       try {
@@ -170,6 +188,12 @@ export async function runMappingCampaign(config, {
         round.inventoryRefresh = 'unavailable';
       }
     };
+    const beforeMapping = mappingEvidenceCounts(inventories);
+    const hasControlLeads = (assessment) => (assessment.domains ?? []).some((item) =>
+      (item.leadCounts?.unattemptedShownControls ?? 0) > 0 ||
+      item.incompleteSources?.controlFrontierTruncated);
+    const controlFocusRequested = controlFocusNext && hasControlLeads(stopAssessment);
+    round.controlFocusRequested = controlFocusRequested;
     let mapped;
     if (stopAssessment.reason === 'independent_review_backlog') {
       // The current context has no mapper lead. Drain bounded independent
@@ -177,7 +201,8 @@ export async function runMappingCampaign(config, {
       mapped = { status: 'done', inventories };
       round.mappingStatus = 'skipped_review_backlog';
     } else {
-      try { mapped = await runPhase(number, 'mapping', map); }
+      try { mapped = await runPhase(number, 'mapping',
+        (phaseSettings) => map({ ...phaseSettings, controlFocus: controlFocusRequested })); }
       catch (error) {
         round.mappingStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -202,6 +227,17 @@ export async function runMappingCampaign(config, {
       await refreshAfterInterruption();
       rounds.push(round);
       break;
+    }
+    const afterMapping = mappingEvidenceCounts(inventories);
+    round.newObservations = Math.max(0, afterMapping.observations - beforeMapping.observations);
+    round.newRecordedActions = Math.max(0, afterMapping.actions - beforeMapping.actions);
+    const controlLeadsRemain = hasControlLeads(assessCampaignStop(inventories));
+    controlFocusNext = controlLeadsRemain && round.newRecordedActions === 0;
+    if (controlFocusRequested && controlFocusNext) {
+      consecutiveControlFocusMisses++;
+      round.controlFollowupBlocker = 'no_new_recorded_action_evidence';
+    } else if (!controlLeadsRemain || round.newRecordedActions > 0) {
+      consecutiveControlFocusMisses = 0;
     }
     if (config.campaignReview !== false && inventories.some((item) =>
       (item.inventory.claimStanding?.candidate ?? 0) > 0)) {
@@ -340,6 +376,10 @@ export async function runMappingCampaign(config, {
     stopAssessment = assessCampaignStop(inventories);
     if (stopAssessment.scopedWorkExhausted) {
       status = 'scoped_evidence_exhausted';
+      break;
+    }
+    if (consecutiveControlFocusMisses >= maxControlFocusMisses) {
+      status = 'control_followup_blocked';
       break;
     }
     if (idle >= maxIdle) {
