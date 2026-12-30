@@ -9,6 +9,7 @@ import { runCaseProposalGoal } from './case-proposal-only.mjs';
 import { runEndpointClosureGoal } from './case-endpoint-closure.mjs';
 import { resolveDomainScope } from './mapper-bootstrap.mjs';
 import { readScopeInventory } from './scope-inventory.mjs';
+import { assessCampaignStop } from './campaign-stop.mjs';
 
 function bounded(value, fallback, name, max) {
   const number = value === undefined ? fallback : value;
@@ -29,6 +30,9 @@ export function structuralSignature(inventories) {
     stateFingerprint: inventory.frontier?.stateFingerprint ?? null,
     states: (inventory.frontier?.states ?? []).map((item) => item.key).sort(),
     activeClaims: inventory.claimStanding?.active ?? 0,
+    gaps: inventory.gaps?.number ?? null,
+    gapsByKind: (inventory.gaps?.byKind ?? []).map((item) => [item.kind, item.count]),
+    integrityProblems: inventory.checkMap?.number ?? null,
     controlRoutes: inventory.frontier?.controls?.routeCount ?? 0,
   })).sort((a, b) => a.domain.localeCompare(b.domain)));
 }
@@ -61,7 +65,8 @@ export function summarizeCampaignInventories(inventories) {
     const controls = frontier.controls ?? {};
     return {
       domain, cases: inventory.total ?? 0, statuses: inventory.counts ?? {},
-      gaps: inventory.gaps?.number ?? null, checkMap: inventory.checkMap?.number ?? null,
+      gaps: inventory.gaps?.number ?? null,
+       gapsByKind: inventory.gaps?.byKind ?? [], checkMap: inventory.checkMap?.number ?? null,
       states: frontier.stateCount ?? 0, statesShown: frontier.states?.length ?? 0,
       observedStatesWithoutCase: (frontier.states ?? [])
         .filter((state) => !(state.caseSourceIds ?? []).length).map((state) => state.key),
@@ -130,7 +135,8 @@ export async function runMappingCampaign(config, {
   let idle = 0;
   let status = 'budget_exhausted';
   const rounds = [];
-  for (let number = 1; number <= maxRounds; number++) {
+  let stopAssessment = assessCampaignStop(inventories);
+  for (let number = 1; number <= maxRounds && !stopAssessment.scopedWorkExhausted; number++) {
     const round = { number, mappingStatus: 'not_run',
       mappingRunId: null, claimReviewStatus: 'not_run',
       endpointClosureStatus: 'not_run', splitReviewStatus: 'not_run', proposalStatus: 'not_run',
@@ -298,14 +304,23 @@ export async function runMappingCampaign(config, {
     signature = current;
     effort = currentEffort;
     rounds.push(round);
+    stopAssessment = assessCampaignStop(inventories);
+    if (stopAssessment.scopedWorkExhausted) {
+      status = 'scoped_evidence_exhausted';
+      break;
+    }
     if (idle >= maxIdle) {
       status = 'stalled';
       break;
     }
   }
+  stopAssessment = assessCampaignStop(inventories);
+  if (stopAssessment.scopedWorkExhausted && status === 'budget_exhausted') {
+    status = 'scoped_evidence_exhausted';
+  }
   return {
     status, domains: goal.domains, maxRounds, maxIdleRounds: maxIdle,
-    rounds, inventory: summarizeCampaignInventories(inventories),
+    rounds, inventory: summarizeCampaignInventories(inventories), stopAssessment,
     coverageClaim: 'provisional; bounded discovery and review are not proof of complete application coverage',
   };
 }
@@ -332,3 +347,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exitCode = 1;
   });
 }
+
