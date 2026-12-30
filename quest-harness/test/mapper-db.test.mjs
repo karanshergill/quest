@@ -261,7 +261,8 @@ test("idle confirmation rejects candidate classifications, then persists only ve
     unchangedForMs: 5300, requestOpen: false, domMutations: 0, userEvents: 0,
     beforeSnapshotSha256: sha(snapshot), afterSnapshotSha256: sha(snapshot),
     startScreenshotSha256: sha(image), afterScreenshotSha256: sha(image),
-    beforeManifestSha256: before.hash, afterManifestSha256: after.hash };
+    beforeManifestSha256: before.hash, afterManifestSha256: after.hash,
+    browserBackend: "interceptor", fullUrlSha256: sha(url) };
   const idleProofPath = path.join(proofDir, idleId + ".idle.json");
   const proofBytes = JSON.stringify(proof, null, 2) + "\n";
   await writeFile(idleProofPath, proofBytes);
