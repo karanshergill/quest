@@ -81,7 +81,14 @@ test('verified same-route controls and actions remain leads, not safe or complet
     const filter = result.routes[0].controls.find((item) => item.label === 'Filter');
     assert.equal(result.ambiguousInteractions[0].attemptedControlKey, filter.key);
     assert.equal(result.routes[0].attributedAttemptCount, 1);
+    assert.equal(result.routes[0].attemptedControlCount, 1);
+    assert.equal(result.routes[0].unattemptedControlCount, 2);
     assert.equal(result.routes[0].unattributedAttemptCount, 0);
+    const paged = await deriveControlFrontier({ origin, evidenceRoot: root,
+      observations, interactions: [interaction], maxControls: 1 });
+    assert.equal(paged.routes[0].controls.length, 1);
+    assert.equal(paged.routes[0].attemptedControlCount, 1);
+    assert.equal(paged.routes[0].unattemptedControlCount, 2);
     assert.equal(filter.attemptedReceiptCount, 1);
     assert.deepEqual(filter.attemptedReceiptEvidenceIds, [interaction.evidenceId]);
     assert.ok(result.routes[0].controls.every((item) => !Object.hasOwn(item, 'ref')));
