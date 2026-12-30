@@ -238,6 +238,11 @@ export async function readOccurrenceBlockers(rawConfig) {
     const facts = await factBatch(config, batch);
     blockers.push(...batch.map((record) => classifyOccurrence(record, facts)));
   }
+  const afterRead = await gapIds(config);
+  if (afterRead.number !== gap.number ||
+      afterRead.ids.some((record, index) => record !== gap.ids[index])) {
+    throw new Error('Scoped occurrence gaps changed during diagnosis; retry the read');
+  }
   const byReason = Object.entries(blockers.reduce((all, blocker) => {
     all[blocker.reasonCode] = (all[blocker.reasonCode] ?? 0) + 1; return all;
   }, {})).sort(([a], [b]) => a.localeCompare(b))
