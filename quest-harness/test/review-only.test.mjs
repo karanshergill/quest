@@ -4,7 +4,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { obj, str } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool, MemoryStorage } from '@earendil-works/pi-durable';
-import { proposedCaseClaimPriorities, runReviewGoal, selectReviewCandidates } from '../review-only.mjs';
+import { proposedCaseClaimPriorities, runReviewGoal, runReviewSweep, selectReviewCandidates } from '../review-only.mjs';
 
 test('domain-only review launches no browser or mapper and delegates existing evidence', async () => {
   const faux = fauxProvider();
@@ -13,7 +13,8 @@ test('domain-only review launches no browser or mapper and delegates existing ev
   const model = { provider: 'faux', modelId: faux.getModel().id };
   const claimId = 'claim:map_presence_aaaaaaaaaaaaaaaaaaaaaaaa';
   const secondClaimId = 'claim:map_presence_bbbbbbbbbbbbbbbbbbbbbbbb';
-  const candidates = [claimId, secondClaimId];
+  const thirdClaimId = 'claim:map_presence_cccccccccccccccccccccccc';
+  const candidates = [claimId, secondClaimId, thirdClaimId];
   const observed = { inspected: 0, accepted: 0, queueReads: 0, jobIds: [] };
   const fixtureReview = defineExtension({ name: 'fixture-review-only', tools: [
     defineTool({ name: 'inspect_claim_evidence', description: 'Read fixture capture',
@@ -57,6 +58,7 @@ test('domain-only review launches no browser or mapper and delegates existing ev
   ]);
   const result = await runReviewGoal({
     domains: ['fixture.example'], model,
+    reviewExcludedClaimIds: [thirdClaimId],
     browser: { evidenceRoot: '/tmp/quest-review-fixture' },
     surreal: { url: 'http://127.0.0.1:8000', namespace: 'quest',
       database: 'fixture', username: 'root', password: 'fixture' },
@@ -64,7 +66,7 @@ test('domain-only review launches no browser or mapper and delegates existing ev
     resolveScope: async () => ({ applicationId: 'fixture',
       contextId: 'fixture', scopeId: 'fixture' }),
     readInventory: async () => ({ cases: [], total: 0,
-      claimStanding: { candidate: 2, candidateClaimIds: candidates } }),
+      claimStanding: { candidate: 3, candidateClaimIds: candidates } }),
     readDecisions: async () => { observed.queueReads++; return new Set(); },
     readPriorities: async () => [claimId],
     reviewerExtensionsForJob: (job) => {
@@ -82,6 +84,8 @@ test('domain-only review launches no browser or mapper and delegates existing ev
   assert.match(result.answer, /no browser opened/i);
   assert.equal(result.inventories[0].inventory.reviewQueue.eligible, 0);
   assert.equal(result.inventories[0].inventory.reviewQueue.delegatedThisGoal, 2);
+  assert.equal(result.inventories[0].inventory.reviewQueue.deferredFromPriorGoals, 1);
+  assert.deepEqual(result.delegatedClaimIds, [claimId, secondClaimId]);
 });
 
 
@@ -134,4 +138,46 @@ test('priority reader requires exact scoped unreconciled cases and never promote
   contract.application = 'application:other';
   await assert.rejects(() => proposedCaseClaimPriorities(config,
     'fixture', 'fixture', 'fixture'), /scope or shape mismatch/);
+});
+
+test('bounded review sweep carries dispatch exclusions between fresh Pi goals', async () => {
+  const first = 'claim:map_presence_' + 'a'.repeat(24);
+  const second = 'claim:map_transition_' + 'b'.repeat(24);
+  const seen = [];
+  const result = await runReviewSweep({ domains: ['fixture.example'] }, {
+    maxGoals: 4, runGoal: async (config) => {
+      seen.push(config.reviewExcludedClaimIds);
+      return seen.length === 1 ?
+        { status: 'done', runId: 'goal_one', reviewsDelegated: 1,
+          delegatedClaimIds: [first], inventories: [
+            { domain: 'fixture.example', inventory: { reviewQueue: { eligible: 1 } } }] } :
+        { status: 'done', runId: 'goal_two', reviewsDelegated: 1,
+          delegatedClaimIds: [second], inventories: [
+            { domain: 'fixture.example', inventory: { reviewQueue: { eligible: 0 } } }] };
+    },
+  });
+  assert.deepEqual(seen, [[], [first]]);
+  assert.equal(result.status, 'queue_exhausted_or_deferred');
+  assert.equal(result.goals.length, 2);
+  assert.equal(result.delegatedUnique, 2);
+  assert.deepEqual(result.deferredClaimIds, [first, second]);
+  assert.equal(result.remainingEligible, 0);
+});
+
+test('review sweep stops on repeated idle and rejects an invalid dispatch ledger', async () => {
+  let calls = 0;
+  const idle = await runReviewSweep({ domains: ['fixture.example'] }, {
+    runGoal: async () => {
+      calls++;
+      return { status: 'done', reviewsDelegated: 0, delegatedClaimIds: [],
+        inventories: [{ inventory: { reviewQueue: { eligible: 3 } } }] };
+    },
+  });
+  assert.equal(idle.status, 'stalled');
+  assert.equal(calls, 2);
+  assert.equal(idle.remainingEligible, 3);
+  await assert.rejects(() => runReviewSweep({}, { runGoal: async () => ({
+    status: 'done', reviewsDelegated: 1, delegatedClaimIds: ['claim:other'],
+    inventories: [{ inventory: { reviewQueue: { eligible: 2 } } }],
+  }) }), /invalid dispatch ledger/);
 });
