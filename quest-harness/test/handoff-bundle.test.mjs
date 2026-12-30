@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createHandoffBundle, verifyHandoffBundle, traceBundleRecord,
   bundleRecordIndex, bundleControlCoverage, bundleGraph, bundleGapDiagnostics } from '../handoff-bundle.mjs';
@@ -193,6 +195,11 @@ test('blind reviewer reconstructs a two-state action and open blocker from the b
     assert.equal(trace.blockerCertificate.contractReview.scannedComplete, false);
     assert.equal(bundleGapDiagnostics(review).indexed, 1);
     assert.equal(bundleGapDiagnostics(review).items[0].id, 'interaction_occurrence:next');
+    const cliGaps = JSON.parse(execFileSync(process.execPath,
+      [fileURLToPath(new URL('../handoff-bundle.mjs', import.meta.url)),
+        'gaps', '--bundle', fx.destination], { encoding: 'utf8' }));
+    assert.equal(cliGaps.indexed, 1);
+    assert.equal(cliGaps.items[0].id, 'interaction_occurrence:next');
     assert.match(review.report, /unclassified occurrence/);
     assert.equal(trace.boundaries.identity, 'unknown unless independently verified');
     assert.deepEqual(bundleRecordIndex(review).cases[0].routes, ['/details', '/home']);
