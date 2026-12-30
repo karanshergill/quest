@@ -313,7 +313,7 @@ export async function runReviewSweep(config, {
     const result = await runGoal({ ...config, reviewExcludedClaimIds: [...excluded] });
     const claimIds = result.delegatedClaimIds ?? [];
     if (!Array.isArray(claimIds) || claimIds.length !== (result.reviewsDelegated ?? 0) ||
-        claimIds.some((claimId) => !CLAIM.test(claimId)) ||
+        claimIds.some((claimId) => !CLAIM.test(claimId) || excluded.has(claimId)) ||
         new Set(claimIds).size !== claimIds.length) {
       throw new Error('Review goal returned an invalid dispatch ledger');
     }
