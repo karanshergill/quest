@@ -22,7 +22,8 @@ import { createMapperExtension } from "./mapper-db.mjs";
 import { createTransitionExtension } from "./mapper-transition.mjs";
 import { createCaseProgressExtension } from "./mapper-case.mjs";
 import { createCaseContractProposalExtension } from "./case-contract.mjs";
-import { createGoalInventoryExtension, readScopeInventory } from "./scope-inventory.mjs";
+import { createGoalInventoryExtension, readScopeInventory,
+  readPendingIdleProofs } from "./scope-inventory.mjs";
 import { createGoalStatePageExtension, readRecordedStatePage, readRecordedState } from "./state-page.mjs";
 import { createDynamicMapperExtension, MapperJobDoc } from "./mapper-dynamic.mjs";
 import { createBootstrapExtension, resolveDomainScope } from "./mapper-bootstrap.mjs";
@@ -57,7 +58,12 @@ review both presence claims, then call delegate_idle_confirmation with the
 exact proof package reported by the
 source child. Its browser-free child calls confirm_map_idle after checking
 both claims are active. Candidate claims do not authorize
-at_rest. If moreStates is true, call
+at_rest. After independent review, call inspect_pending_idle_proofs for
+the domain with pageToken=start and follow every nextCursor. This read-only
+queue recovers prior-job proof packages after a durable restart; use each
+exact package once with delegate_idle_confirmation. A source_incomplete
+queue or unverified proof is a blocker, never proof of settled state.
+If moreStates is true, call
 inspect_state_page for that domain with pageToken=start and follow each nextCursor
 to inspect all recorded route and tab keys in the frozen snapshot. Newer captures
 are deferred until the next page sequence. A source_incomplete page is an
@@ -892,7 +898,15 @@ export async function runMappingGoal(config, {
     readVerifiedControlPage({ operator: { surreal: config.surreal,
       browser: { ...config.browser, evidenceRoot } },
       domain, routeKey, pageToken });
-  const inspection = createGoalInventoryExtension(scoped.domains, inventoryReader);
+  const pendingReader = async (domain) => {
+    const resolved = await resolve(domain);
+    return readPendingIdleProofs({ ...config.surreal,
+      applicationId: resolved.applicationId, contextId: resolved.contextId,
+      scopeId: resolved.scopeId, allowedOrigin: domainOrigin(domain),
+      evidenceRoot });
+  };
+  const inspection = createGoalInventoryExtension(scoped.domains, inventoryReader,
+    { pendingReader });
   const registry = createRegistry();
   registry.install(dynamic);
   if (idleDynamic) registry.install(idleDynamic);
