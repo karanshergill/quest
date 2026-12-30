@@ -75,6 +75,9 @@ export async function readFeatureOpportunities(rawConfig, screenKey) {
     throw new Error('Screen is foreign or feature/state inventory is truncated');
   }
   const stateIds = states.map((row) => id(row.id));
+  if (stateIds.some((value) => !/^ui_state:[a-z][a-z0-9_]{0,79}$/.test(value))) {
+    throw new Error('Screen has a state ID requiring explicit reconciliation');
+  }
   if (!stateIds.length) return { screenId, activePresence: [], proposedFeatures: edges.map((row) => id(row.in)) };
   const [covers] = await sql(config,
     `SELECT in, out FROM covers WHERE out IN [${stateIds.join(',')}] AND in.standing = 'active' LIMIT 501;`);
