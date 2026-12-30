@@ -3,7 +3,8 @@ import { readFile, realpath, lstat, mkdir, open } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { renderMapReport, verifyHandoff } from './map-report.mjs';
+import { renderMapReport, verifyHandoff, REPORT_RENDERER,
+  LEGACY_REPORT_RENDERERS } from './map-report.mjs';
 import { deriveOfflineControlCoverage } from './offline-control-coverage.mjs';
 
 const FORMAT = 'quest.black-box.review-bundle.v1';
@@ -104,7 +105,14 @@ function roleOutline(bytes) {
   return counts; // Deliberately omits labels, page text, names, and values.
 }
 
-function guide(handoff, manifest) {
+const GUIDE_TRACE = {
+  [REPORT_RENDERER]: 'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id RECORD:ID` to follow a case, claim, observation, or interaction to exact capture IDs. If a diagnostic ID has no exported record, trace gives its gap reason and explicitly reports that no capture is available in this handoff.',
+  'evidence-trace-v1': 'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id RECORD:ID` to follow a case, claim, observation, or interaction to exact capture IDs. Gap diagnostics include record IDs that can be traced this way.',
+  'initial-v1': 'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id claim:ID` to follow case or claim evidence to artifact IDs.',
+};
+
+function guide(handoff, manifest, renderer = REPORT_RENDERER) {
+  if (!GUIDE_TRACE[renderer]) fail('Unknown review guide renderer');
   return [
     `# Private offline review bundle: ${handoff.domain}`,
     '',
@@ -118,7 +126,7 @@ function guide(handoff, manifest) {
     'The index, human report, graph relations, case statuses, claim standing, review decisions, open gaps, bounded full control index, and exact capture files are inside this bundle.',
     'Use `node handoff-bundle.mjs verify --bundle /private/review.bundle.gz` on a machine with this repository. It needs no browser or database.',
     'Use `node handoff-bundle.mjs report --bundle /private/review.bundle.gz` for the redacted map.',
-    'Use `node handoff-bundle.mjs index --bundle /private/review.bundle.gz` and `trace --bundle /private/review.bundle.gz --id RECORD:ID` to follow a case, claim, observation, or interaction to exact capture IDs. If a diagnostic ID has no exported record, trace gives its gap reason and explicitly reports that no capture is available in this handoff.',
+    GUIDE_TRACE[renderer],
     'Use `node handoff-bundle.mjs controls --bundle /private/review.bundle.gz` for every indexed control, attempted receipt IDs and explicit omissions. The JSON has no control labels.',
     'Use `node handoff-bundle.mjs graph --bundle /private/review.bundle.gz` for every evidence-reached graph relation and exact count.',
     'Use `node handoff-bundle.mjs extract --bundle /private/review.bundle.gz --artifact artifact:ID --out /private/capture` to inspect one raw file.',
@@ -219,6 +227,7 @@ export async function createHandoffBundle({ handoff, evidenceRoot, destination, 
   const manifest = {
     format: FORMAT, domain: handoff.domain, origin: handoff.origin,
     scope: handoff.scope, context: handoff.context, handoffFingerprintSha256: handoff.fingerprintSha256,
+    reportRenderer: REPORT_RENDERER,
     reportSha256: digest(Buffer.from(report)),
     controlCoverageSha256: digest(Buffer.from(JSON.stringify(controlCoverage))),
     controlCoverageSummary: { routeCount: controlCoverage.routeCount,
@@ -269,10 +278,16 @@ export async function verifyHandoffBundle(filename) {
       JSON.stringify(manifest.evidenceBoundary) !== JSON.stringify(handoff.boundary)) {
     fail('Bundle scope, boundary, or fingerprint mismatch');
   }
-  const report = renderMapReport(handoff);
-  if (envelope.report !== report || manifest.reportSha256 !== digest(Buffer.from(report))) {
+  if (typeof envelope.report !== 'string' ||
+      manifest.reportSha256 !== digest(Buffer.from(envelope.report))) {
     fail('Redacted report disagrees with the frozen handoff');
   }
+  const renderers = manifest.reportRenderer === REPORT_RENDERER ? [REPORT_RENDERER] :
+    manifest.reportRenderer === undefined ? [REPORT_RENDERER, ...LEGACY_REPORT_RENDERERS] : [];
+  const reportRenderer = renderers.find((renderer) =>
+    envelope.report === renderMapReport(handoff, { renderer }));
+  if (!reportRenderer) fail('Redacted report disagrees with the frozen handoff');
+  const report = envelope.report;
   if (!Array.isArray(envelope.assets) || !Array.isArray(manifest.assets) ||
       envelope.assets.length !== manifest.assets.length || envelope.assets.length > MAX_ASSETS) {
     fail('Invalid bundled asset manifest');
@@ -372,7 +387,7 @@ export async function verifyHandoffBundle(filename) {
         unattributedAttemptCount: controlCoverage.unattributedAttemptCount,
         truncated: controlCoverage.truncated, omissions: controlCoverage.omissions,
       })) fail('Offline control index disagrees with verified captures');
-  if (envelope.reviewGuide !== guide(handoff, manifest)) fail('Review guide mismatch');
+  if (envelope.reviewGuide !== guide(handoff, manifest, reportRenderer)) fail('Review guide mismatch');
   return { manifest, handoff, report, controlCoverage, assets: assetsById };
 }
 
