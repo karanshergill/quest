@@ -80,6 +80,10 @@ export function summarizeCampaignInventories(inventories) {
       controlSourceTruncated: Boolean(controls.sourceTruncated),
       controlFrontierTruncated: Boolean(controls.truncated),
       controlVerificationFailures: controls.failures?.count ?? 0,
+      pendingIdleConfirmations: inventory.pendingIdleProofs?.count ?? 0,
+      pendingIdleProofScanComplete: Boolean(inventory.pendingIdleProofs?.scannedComplete),
+      pendingIdleProofVerificationFailures:
+        inventory.pendingIdleProofs?.verificationFailures?.count ?? 0,
       controlOutOfWindowInteractions: controls.outOfWindowInteractionCount ?? 0,
       unrepresentedObservedStates: controls.unrepresentedObservedStates?.count ?? 0,
       frontierTruncated: Boolean(frontier.truncated || frontier.moreStates),
