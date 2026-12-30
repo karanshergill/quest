@@ -30,7 +30,9 @@ export function assessCampaignStop(inventories) {
       untriedControlGaps: gapCount(inventory, 'untried controls'),
       pendingIdleConfirmations: count(inventory.pendingIdleProofs?.count),
     };
-    const mapperLeadCount = Object.values(leadCounts).reduce((sum, n) => sum + n, 0);
+    // The same observation can appear in several lead categories; count
+    // categories with work, not fictitious distinct tasks.
+    const mapperLeadSignals = Object.values(leadCounts).filter((n) => n > 0).length;
     const review = {
       waitingForReview: gapCount(inventory, 'waiting for review'),
       conflicts: gapCount(inventory, 'conflict'),
@@ -62,11 +64,11 @@ export function assessCampaignStop(inventories) {
     };
     const incomplete = Object.values(incompleteSources).some(Boolean);
     const integrityProblems = count(inventory.checkMap?.number);
-    const scopedWorkExhausted = !incomplete && mapperLeadCount === 0 &&
+    const scopedWorkExhausted = !incomplete && mapperLeadSignals === 0 &&
       reviewBacklog === 0 && review.candidateClaims === 0 &&
       caseBacklog === 0 && otherGapCount === 0 &&
       count(inventory.gaps?.number) === 0 && integrityProblems === 0;
-    return { domain, scopedWorkExhausted, mapperLeadCount, leadCounts,
+    return { domain, scopedWorkExhausted, mapperLeadSignals, leadCounts,
       reviewBacklog, review, caseBacklog,
       externalBlockers: { verified: 0, blockedCasesWithoutCertificate },
       otherGapCount, integrityProblems,
@@ -76,7 +78,7 @@ export function assessCampaignStop(inventories) {
   let reason = 'scoped_evidence_exhausted';
   if (!scopedWorkExhausted) {
     reason = domains.some((item) => item.incomplete) ? 'incomplete_evidence_source' :
-      domains.some((item) => item.mapperLeadCount) ? 'current_context_mapper_leads' :
+      domains.some((item) => item.mapperLeadSignals) ? 'current_context_mapper_leads' :
       domains.some((item) => item.reviewBacklog || item.review.candidateClaims) ?
         'independent_review_backlog' :
       domains.some((item) => item.externalBlockers.blockedCasesWithoutCertificate) ?
