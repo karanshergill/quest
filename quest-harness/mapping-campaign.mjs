@@ -125,32 +125,19 @@ export async function runMappingCampaign(config, {
   propose = runCaseProposalGoal,
   caseReview = runContractReviewGoal,
   readInventories = readCampaignInventories,
-  onProgress = () => {},
 } = {}) {
   const goal = validateGoal(config.goal ?? { domains: config.domains }, config.browser);
   if (!config.surreal || !config.browser?.evidenceRoot) {
     throw new Error('Private SurrealDB and browser evidence settings are required');
   }
   const settings = { ...config, goal: { domains: goal.domains } };
-  // This intentionally reports only phase, round and status, never target content.
-  const emit = (event) => { try { onProgress(event); } catch { /* Telemetry is advisory. */ } };
-  const runPhase = async (round, phase, action) => {
-    emit({ round, phase, status: 'started' });
-    try {
-      const result = await action(settings);
-      emit({ round, phase, status: result?.status ?? 'done' });
-      return result;
-    } catch (error) {
-      emit({ round, phase, status: 'error', errorType: String(error?.name ?? 'Error').slice(0, 80) });
-      throw error;
-    }
-  };
   const maxRounds = bounded(config.maxMappingRounds, 32, 'maxMappingRounds', 64);
   const maxIdle = bounded(config.maxIdleMappingRounds, 2, 'maxIdleMappingRounds', 4);
-  let inventories = await runPhase(0, 'inventory', readInventories);
+  let inventories = await readInventories(settings);
   let signature = structuralSignature(inventories);
   let effort = evidenceEffortSignature(inventories);
   let idle = 0;
+  let previouslyDecidedReviews = 0;
   let status = 'budget_exhausted';
   const rounds = [];
   let stopAssessment = assessCampaignStop(inventories);
@@ -159,11 +146,10 @@ export async function runMappingCampaign(config, {
       mappingRunId: null, claimReviewStatus: 'not_run',
       endpointClosureStatus: 'not_run', splitReviewStatus: 'not_run', proposalStatus: 'not_run',
       caseReviewStatus: 'not_run', structuralProgress: false,
-      evidenceEffortProgress: false };
-    emit({ round: number, phase: 'round', status: 'started' });
+      evidenceEffortProgress: false, reviewQueueProgress: false };
     const refreshAfterInterruption = async () => {
       try {
-        inventories = await runPhase(number, 'inventory', readInventories);
+        inventories = await readInventories(settings);
         round.inventoryRefresh = 'fresh';
       } catch {
         round.inventoryRefresh = 'unavailable';
@@ -176,7 +162,7 @@ export async function runMappingCampaign(config, {
       mapped = { status: 'done', inventories };
       round.mappingStatus = 'skipped_review_backlog';
     } else {
-      try { mapped = await runPhase(number, 'mapping', map); }
+      try { mapped = await map(settings); }
       catch (error) {
         round.mappingStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -194,7 +180,7 @@ export async function runMappingCampaign(config, {
       rounds.push(round);
       break;
     }
-    try { inventories = mapped.inventories ?? await runPhase(number, 'inventory', readInventories); }
+    try { inventories = mapped.inventories ?? await readInventories(settings); }
     catch (error) {
       round.errorType = String(error?.name ?? 'Error').slice(0, 80);
       status = 'inventory_error';
@@ -205,7 +191,7 @@ export async function runMappingCampaign(config, {
     if (config.campaignReview !== false && inventories.some((item) =>
       (item.inventory.claimStanding?.candidate ?? 0) > 0)) {
       let reviewed;
-      try { reviewed = await runPhase(number, 'claim_review', review); }
+      try { reviewed = await review(settings); }
       catch (error) {
         round.claimReviewStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -216,6 +202,11 @@ export async function runMappingCampaign(config, {
       }
       round.claimReviewStatus = reviewed.status;
       round.claimReviewsDelegated = reviewed.reviewsDelegated ?? 0;
+      const decided = (reviewed.inventories ?? []).reduce((sum, item) =>
+        sum + (item.inventory?.reviewQueue?.previouslyDecided ?? 0), 0);
+      round.reviewQueueProgress = decided > previouslyDecidedReviews &&
+        round.claimReviewsDelegated > 0;
+      previouslyDecidedReviews = Math.max(previouslyDecidedReviews, decided);
       if (reviewed.status !== 'done') {
         status = 'claim_review_interrupted';
         await refreshAfterInterruption();
@@ -226,7 +217,7 @@ export async function runMappingCampaign(config, {
     if (config.campaignEndpointClosure !== false && inventories.some((item) =>
       (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
       let closed;
-      try { closed = await runPhase(number, 'endpoint_closure', endpointClosure); }
+      try { closed = await endpointClosure(settings); }
       catch (error) {
         round.endpointClosureStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -254,7 +245,7 @@ export async function runMappingCampaign(config, {
     if (config.campaignSplitReview !== false && inventories.some((item) =>
       (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
       let reviewed;
-      try { reviewed = await runPhase(number, 'split_review', splitReview); }
+      try { reviewed = await splitReview(settings); }
       catch (error) {
         round.splitReviewStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -275,7 +266,7 @@ export async function runMappingCampaign(config, {
     if (config.campaignProposal !== false && inventories.some((item) =>
       (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
       let proposed;
-      try { proposed = await runPhase(number, 'proposal', propose); }
+      try { proposed = await propose(settings); }
       catch (error) {
         round.proposalStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -296,7 +287,7 @@ export async function runMappingCampaign(config, {
     if (config.campaignCaseReview !== false && inventories.some((item) =>
       (item.inventory.counts?.observed_unmapped ?? 0) > 0)) {
       let reviewed;
-      try { reviewed = await runPhase(number, 'case_review', caseReview); }
+      try { reviewed = await caseReview(settings); }
       catch (error) {
         round.caseReviewStatus = 'error';
         round.errorType = String(error?.name ?? 'Error').slice(0, 80);
@@ -326,7 +317,8 @@ export async function runMappingCampaign(config, {
     const currentEffort = evidenceEffortSignature(inventories);
     round.structuralProgress = current !== signature;
     round.evidenceEffortProgress = currentEffort !== effort;
-    idle = round.structuralProgress || round.evidenceEffortProgress ? 0 : idle + 1;
+    idle = round.structuralProgress || round.evidenceEffortProgress ||
+      round.reviewQueueProgress ? 0 : idle + 1;
     signature = current;
     effort = currentEffort;
     rounds.push(round);
@@ -344,7 +336,6 @@ export async function runMappingCampaign(config, {
   if (stopAssessment.scopedWorkExhausted && status === 'budget_exhausted') {
     status = 'scoped_evidence_exhausted';
   }
-  emit({ round: rounds.length, phase: 'campaign', status });
   return {
     status, domains: goal.domains, maxRounds, maxIdleRounds: maxIdle,
     rounds, inventory: summarizeCampaignInventories(inventories), stopAssessment,
@@ -363,18 +354,7 @@ async function main() {
     (config.surreal.passwordFile ? (await readFile(config.surreal.passwordFile, 'utf8')).trim() :
       process.env.QUEST_SURREAL_PASSWORD);
   config.goal = { domains: process.argv[3].split(',').map((item) => item.trim()).filter(Boolean) };
-  const started = Date.now();
-  let active = { round: 0, phase: 'initialization' };
-  const report = (event) => {
-    active = { round: event.round, phase: event.phase };
-    process.stderr.write('Quest campaign progress: ' + JSON.stringify({
-      ...event, elapsedSeconds: Math.floor((Date.now() - started) / 1000),
-    }) + '\n');
-  };
-  const heartbeat = setInterval(() => report({ ...active, status: 'waiting' }), 60_000);
-  let result;
-  try { result = await runMappingCampaign(config, { onProgress: report }); }
-  finally { clearInterval(heartbeat); }
+  const result = await runMappingCampaign(config);
   process.stdout.write(JSON.stringify(result) + '\n');
   if (result.status.endsWith('_interrupted') || result.status.endsWith('_error')) process.exitCode = 1;
 }
