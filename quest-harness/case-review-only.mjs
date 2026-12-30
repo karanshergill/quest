@@ -19,6 +19,10 @@ import { readCaseSplitQueue, createCaseSplitReviewExtension } from './case-split
 
 const SIMPLE = /^[a-z][a-z0-9_]{0,79}$/;
 const SOURCE = /^[a-z0-9][a-z0-9._-]{0,159}$/;
+const safeReason = (value) => {
+  const prefix = String(value ?? '').split(':')[0];
+  return /^[a-z][a-z0-9_]{0,79}$/.test(prefix) ? prefix : 'other_blocker';
+};
 const ROOT_INSTRUCTIONS = `You are the Quest browser-free case-review coordinator. Call
 inspect_case_review_queue. Delegate only an eligible caseSourceId to one
 independent child at a time. Reinspect after each delegation. Eligibility means
@@ -85,22 +89,34 @@ export async function readPresenceCaseQueue(config, domain, plan, {
   const origin = 'https://' + domain;
   const caseConfig = { ...config, applicationId: plan.applicationId,
     contextId: plan.contextId, scopeId: plan.scopeId, allowedOrigin: origin };
-  const rows = await scopedSql(config, 'SELECT source_id, status FROM coverage_case WHERE application = application:' +
+  const rows = await scopedSql(config, 'SELECT id, source_id, status FROM coverage_case WHERE application = application:' +
     plan.applicationId + ' AND scope = mapping_scope:' + plan.scopeId +
     ' ORDER BY source_id LIMIT 1001;');
   if (rows.length > 1000) throw new Error('Case queue is truncated');
-  const eligible = [], blockers = {};
-  let observed = 0;
+  const eligible = [], blockers = {}, blockedCases = [];
+  let observed = 0, inspectionFailures = 0;
   for (const item of rows) {
     if (item.status !== 'observed_unmapped') continue;
     observed++;
     if (!SOURCE.test(item.source_id ?? '')) throw new Error('Unsafe scoped case source ID');
-    const result = await inspectCase(caseConfig, item.source_id);
+    let result;
+    try { result = await inspectCase(caseConfig, item.source_id); }
+    catch {
+      inspectionFailures++;
+      result = { eligible: false, blockers: ['input_inspection_failed'] };
+    }
     if (result.eligible) eligible.push({ caseSourceId: item.source_id, caseId: result.caseId });
-    else for (const reason of result.blockers ?? []) blockers[reason] = (blockers[reason] ?? 0) + 1;
+    else {
+      const codes = [...new Set((result.blockers?.length ? result.blockers :
+        ['unknown_blocker']).map(safeReason))].sort();
+      blockedCases.push({ caseSourceId: item.source_id, caseId: id(item.id),
+        blockers: codes });
+      for (const code of codes) blockers[code] = (blockers[code] ?? 0) + 1;
+    }
   }
   return { domain, casesTotal: rows.length, observedUnmapped: observed,
-    eligible, blockedCounts: blockers, scannedComplete: true,
+    eligible, blockedCounts: blockers, blockedCases,
+    scannedComplete: inspectionFailures === 0, inspectionFailures,
     reviewScope: 'single observed state presence only' };
 }
 export async function readCaseContractQueue(config, domain, plan, {
@@ -350,4 +366,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   main().catch((error) => { process.stderr.write('Quest case-review-only: ' + error.message + '\n');
     process.exitCode = 1; });
 }
+
 
