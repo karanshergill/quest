@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createHandoffBundle, verifyHandoffBundle, traceBundleRecord,
-  bundleRecordIndex, bundleControlCoverage } from '../handoff-bundle.mjs';
+  bundleRecordIndex, bundleControlCoverage, bundleGraph, bundleGapDiagnostics } from '../handoff-bundle.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const at = '2026-01-01T00:00:00.000Z';
@@ -105,6 +105,99 @@ test('blind reviewer verifies exact captures, graph, boundaries, and uncertainty
     const modified = path.join(fx.temp, 'modified.bundle.gz');
     await writeFile(modified, gzipSync(Buffer.from(JSON.stringify(original))));
     await assert.rejects(verifyHandoffBundle(modified), /SHA-256 verification/);
+  } finally { await rm(fx.temp, { recursive: true, force: true }); }
+});
+
+test('blind reviewer reconstructs a two-state action and open blocker from the bundle alone', async () => {
+  const fx = await fixture({ tree: '[e1] link "Next"\n' });
+  try {
+    const atAction = '2026-01-01T00:00:01.000Z';
+    const atAfter = '2026-01-01T00:00:02.000Z';
+    const image = Buffer.from('synthetic second screenshot');
+    const snapshot = Buffer.from('heading "Details"\n');
+    const receipt = Buffer.from(JSON.stringify({ status: 'performed', action: 'click',
+      interactionId: 'next', beforeSourceId: 'first', selector: 'ref:e1',
+      url: 'https://fixture.example/home', resultUrl: 'https://fixture.example/details',
+      performedAt: atAction }));
+    const job = path.join(fx.root, 'job');
+    const imagePath = path.join(job, 'second.png');
+    const snapshotPath = path.join(job, 'second.snapshot.txt');
+    await writeFile(imagePath, image, { mode: 0o600 });
+    await writeFile(snapshotPath, snapshot, { mode: 0o600 });
+    await writeFile(path.join(job, 'second.json'), JSON.stringify({
+      sourceId: 'second', url: 'https://fixture.example/details', capturedAt: atAfter,
+      screenshotPath: imagePath, screenshotSha256: sha(image),
+      snapshotPath, snapshotSha256: sha(snapshot), browserBackend: 'interceptor',
+    }), { mode: 0o600 });
+    await writeFile(path.join(job, 'next.interaction.json'), receipt, { mode: 0o600 });
+    fx.handoff.inventory.cases[0].reason = 'Awaiting independent case review';
+    fx.handoff.inventory.gaps = { number: 1, sample: [] };
+    fx.handoff.inventory.gapDiagnostics = { number: 1,
+      byKind: [{ kind: 'unclassified_occurrence', count: 1 }],
+      items: [{ key: 'gap_next', kind: 'unclassified_occurrence',
+        id: 'interaction_occurrence:next', reasonCode: 'review_pending',
+        disposition: 'needs_review', reason: 'Action classification is awaiting review',
+        wouldCloseIt: 'Independent supported classification of recorded action' }],
+      scannedComplete: true, pagesRead: 1, snapshotChanged: false };
+    fx.handoff.inventory.caseDiagnostics = {
+      proposal: { scannedComplete: true, inspectionFailures: 0, eligible: [],
+        blockedCases: [{ caseId: 'coverage_case:entry', caseSourceId: 'home.unknown',
+          blockers: ['claim_review_pending'] }] },
+      contractReview: { scannedComplete: false, inspectionFailures: 1, eligible: [],
+        blockedCases: [{ caseId: 'coverage_case:entry', caseSourceId: 'home.unknown',
+          blockers: ['input_inspection_failed'] }] },
+    };
+    fx.handoff.inventory.cases[0].context = 'current account';
+    fx.handoff.inventory.cases[0].evidenceRefs =
+      ['ui_observation:second', 'interaction_occurrence:next', 'ui_observation:first'];
+    fx.handoff.observations.push({ id: 'ui_observation:second', sourceId: 'job/second',
+      routeKey: '/details', observedAt: atAfter, linkedToCase: true });
+    fx.handoff.interactions.push({ id: 'interaction_occurrence:next', sourceId: 'job/next',
+      summary: 'Click Next', before: 'ui_observation:first', after: 'ui_observation:second',
+      observedAt: atAction, linkedToCase: true });
+    fx.handoff.captures.push(
+      { id: 'captured_in:image2', in: 'ui_observation:second',
+        out: 'artifact:image2', position: 'screenshot', content: { sha256: sha(image) } },
+      { id: 'captured_in:tree2', in: 'ui_observation:second',
+        out: 'artifact:tree2', position: 'accessibility snapshot', content: { sha256: sha(snapshot) } },
+      { id: 'captured_in:receipt', in: 'interaction_occurrence:next',
+        out: 'artifact:receipt', position: '1', content: { sha256: sha(receipt) } });
+    fx.handoff.artifacts.push(
+      { id: 'artifact:image2', relativePath: 'job/second.png',
+        expectedSha256: sha(image), actualSha256: sha(image), status: 'verified' },
+      { id: 'artifact:tree2', relativePath: 'job/second.snapshot.txt',
+        expectedSha256: sha(snapshot), actualSha256: sha(snapshot), status: 'verified' },
+      { id: 'artifact:receipt', relativePath: 'job/next.interaction.json',
+        expectedSha256: sha(receipt), actualSha256: sha(receipt), status: 'verified' });
+    fx.handoff.graph.leadsTo.push({ in: 'ui_state:home', out: 'ui_state:details',
+      cause: 'interaction_occurrence:next' });
+    fx.handoff.audit.artifactStatus.verified = 5;
+    fx.handoff.audit.linkedObservations = 2;
+    fx.handoff.audit.linkedInteractions = 1;
+    const { fingerprintSha256: ignored, ...body } = fx.handoff;
+    fx.handoff.fingerprintSha256 = sha(Buffer.from(JSON.stringify(body)));
+    await createHandoffBundle({ handoff: fx.handoff, evidenceRoot: fx.root,
+      destination: fx.destination, domain: 'fixture.example' });
+    await rm(fx.root, { recursive: true });
+    const review = await verifyHandoffBundle(fx.destination);
+    const trace = traceBundleRecord(review, 'coverage_case:entry');
+    assert.deepEqual(trace.timeline.map((item) => item.id),
+      ['ui_observation:first', 'interaction_occurrence:next', 'ui_observation:second']);
+    assert.equal(trace.timeline[1].beforeRouteKey, '/home');
+    assert.equal(trace.timeline[1].afterRouteKey, '/details');
+    assert.equal(trace.timeline[1].actionSummary, 'Click Next');
+    assert.equal(trace.caseSummary.reason, 'Awaiting independent case review');
+    assert.deepEqual(trace.blockerCertificate.proposal.blockers, ['claim_review_pending']);
+    assert.deepEqual(trace.blockerCertificate.contractReview.blockers,
+      ['input_inspection_failed']);
+    assert.equal(trace.blockerCertificate.contractReview.scannedComplete, false);
+    assert.equal(bundleGapDiagnostics(review).indexed, 1);
+    assert.equal(bundleGapDiagnostics(review).items[0].id, 'interaction_occurrence:next');
+    assert.match(review.report, /unclassified_occurrence/);
+    assert.equal(trace.boundaries.identity, 'unknown unless independently verified');
+    assert.deepEqual(bundleRecordIndex(review).cases[0].routes, ['/details', '/home']);
+    assert.equal(bundleGraph(review).counts.leadsTo, 1);
+    assert.equal(review.manifest.completeness, 'not asserted');
   } finally { await rm(fx.temp, { recursive: true, force: true }); }
 });
 
