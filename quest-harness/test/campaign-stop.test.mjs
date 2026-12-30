@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assessCampaignStop } from './campaign-stop.mjs';
+import { assessCampaignStop } from '../campaign-stop.mjs';
 
 const scoped = (overrides = {}) => ({ domain: 'fixture.example', inventory: {
   bootstrapNeeded: false, gaps: { number: 0, byKind: [] },
