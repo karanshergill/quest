@@ -159,8 +159,8 @@ test('bounded review sweep carries dispatch exclusions between fresh Pi goals', 
   assert.deepEqual(seen, [[], [first]]);
   assert.equal(result.status, 'queue_exhausted_or_deferred');
   assert.equal(result.goals.length, 2);
-  assert.equal(result.delegatedUnique, 2);
-  assert.deepEqual(result.deferredClaimIds, [first, second]);
+  assert.equal(result.dispatchesUnique, 2);
+  assert.deepEqual(result.dispatchedClaimIds, [first, second]);
   assert.equal(result.remainingEligible, 0);
 });
 
