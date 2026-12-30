@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeGap, readGapDiagnostics, summarizeGapReport } from './gap-diagnostics.mjs';
+import { normalizeGap, readGapDiagnostics, summarizeGapReport } from '../gap-diagnostics.mjs';
 
 const config = { url: 'http://127.0.0.1:8000', namespace: 'quest',
   database: 'fixture', username: 'root', password: 'fixture',
