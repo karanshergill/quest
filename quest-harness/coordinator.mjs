@@ -841,6 +841,40 @@ ${JSON.stringify(job)}`;
   }
 }
 
+export class GoalDeadlineExceeded extends Error {
+  constructor(timeoutMs) {
+    super(`Pi mapping goal exceeded ${timeoutMs} ms and was aborted`);
+    this.name = 'GoalDeadlineExceeded';
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+// Pi's wait has no wall-clock bound. Abort the root (and its owned mapper
+// children) before reporting a timeout, so a later round cannot overlap it.
+export async function waitForGoalWithDeadline(root, submission, context, timeoutMs) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+    throw new Error('mappingPhaseTimeoutMs must be a positive integer');
+  }
+  let timer;
+  let expired = false;
+  let abortPromise;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      abortPromise = Promise.resolve().then(() => root.abort(context));
+      abortPromise.then(() => reject(new GoalDeadlineExceeded(timeoutMs)), reject);
+    }, timeoutMs);
+  });
+  try {
+    const settled = await Promise.race([submission.wait(context), deadline]);
+    if (expired) {
+      await abortPromise;
+      throw new GoalDeadlineExceeded(timeoutMs);
+    }
+    return settled;
+  } finally { clearTimeout(timer); }
+}
+
 /**
  * One domain-only goal. Operational credentials and browser settings come from the
  * local operator configuration, never from the prompt sent to either Pi agent.
@@ -855,6 +889,11 @@ export async function runMappingGoal(config, {
   const context = BACKGROUND_CONTEXT;
   const goalInput = config.goal ?? { domains: config.domains };
   const scoped = validateGoal(goalInput, config.browser);
+  const mappingPhaseTimeoutMs = config.mappingPhaseTimeoutMs ?? 30 * 60_000;
+  if (!Number.isSafeInteger(mappingPhaseTimeoutMs) ||
+      mappingPhaseTimeoutMs < 1000 || mappingPhaseTimeoutMs > 3 * 60 * 60_000) {
+    throw new Error('mappingPhaseTimeoutMs must be 1000–10800000 ms');
+  }
   const interceptor = config.browser?.interceptor ??
     (config.browser?.launch || config.browser?.cdpUrl ? undefined : {});
   const browserReadiness = interceptor
@@ -1047,22 +1086,28 @@ corroboration as unavailable; do not infer endpoint behavior from UI alone.`);
       instructions: rootInstructions,
       maxTurns: config.coordinatorMaxTurns ?? 100 }, context);
     harness.resume();
-    const settled = await (await root.submit({ type: 'input',
+    const submission = await root.submit({ type: 'input',
       content: JSON.stringify({ domains: goal.domains }),
-      requestId: `quest-goal:${goal.id}` }, context)).wait(context);
+      requestId: `quest-goal:${goal.id}` }, context);
+    let settled;
+    let timedOut = false;
+    try {
+      settled = await waitForGoalWithDeadline(root, submission, context, mappingPhaseTimeoutMs);
+    } catch (error) {
+      if (!(error instanceof GoalDeadlineExceeded)) throw error;
+      timedOut = true;
+    }
     let answer = '';
-    if (settled.status === 'done' && settled.type === 'input' && settled.answer) {
+    if (!timedOut && settled.status === 'done' && settled.type === 'input' && settled.answer) {
       answer = assistantText(await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context));
     }
     const inventories = await Promise.all(goal.domains.map(async (domain) =>
       ({ domain, inventory: await inventoryReader(domain) })));
-    if (settled.status === 'done') {
-      await root.commit(async (tx) => {
-        const state = await tx.doc(GoalRunDoc, root.id);
-        if (state.runId === goal.id) state.status = 'done';
-      }, context);
-    }
-    return { status: settled.status, answer,
+    await root.commit(async (tx) => {
+      const state = await tx.doc(GoalRunDoc, root.id);
+      if (state.runId === goal.id) state.status = timedOut ? 'timed_out' : settled.status;
+    }, context);
+    return { status: timedOut ? 'timed_out' : settled.status, answer,
       coordinatorConversationId: root.id, runId: goal.id, inventories,
       browserReadiness, stopAssessment: assessCampaignStop(inventories) };
   } finally {
