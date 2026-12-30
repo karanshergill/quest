@@ -13,6 +13,7 @@ const ARTIFACT = /^artifact:[a-z][a-z0-9_]{0,79}$/;
 const EDGE = /^(captured_in|supported_by):[a-z][a-z0-9_]{0,79}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const MAX_CASES = 100;
+const MAX_QUEUE_PAGES = 16;
 const MAX_EVIDENCE = 48;
 const MAX_CAPTURE = 150;
 const MAX_ASSET = 16 * 1024 * 1024;
@@ -555,34 +556,52 @@ export async function enrichCaseEndpoints(rawConfig, sourceId, { inspectOnly = f
 export async function readEndpointClosureQueue(rawConfig) {
   const config = configFor(rawConfig);
   const { app, scope, context } = scoped(config);
-  const [rows] = await sql(config,
-    'SELECT source_id, evidence_refs, observed_context, derived_from, superseded_by, ' +
-      'map_records, contract_ref FROM coverage_case WHERE application = ' + app +
-      ' AND scope = ' + scope + ' AND status = "observed_unmapped"' +
-      ' ORDER BY source_id LIMIT ' + (MAX_CASES + 1) + ';');
-  if (rows.length > MAX_CASES) throw new Error('Scoped endpoint queue exceeds bounded pass');
-  const possible = rows.filter((row) => id(row.observed_context) === context &&
-    !row.derived_from && !row.superseded_by && !row.contract_ref &&
-    !(row.map_records ?? []).length &&
-    (row.evidence_refs ?? []).some((value) => ACTION.test(id(value))) &&
-    SOURCE.test(row.source_id ?? ''));
-  const actionIds = sorted(new Set(possible.flatMap((row) => (row.evidence_refs ?? [])
-    .map(id).filter((value) => ACTION.test(value)))));
-  if (actionIds.length > MAX_CASES * MAX_EVIDENCE) {
-    throw new Error('Scoped interaction queue exceeds bounded pass');
+  const eligible = [];
+  let total = 0;
+  let cursor = null;
+  let scannedComplete = false;
+  for (let page = 0; page < MAX_QUEUE_PAGES; page++) {
+    const [rows] = await sql(config,
+      'SELECT source_id, evidence_refs, observed_context, derived_from, superseded_by, ' +
+        'map_records, contract_ref FROM coverage_case WHERE application = ' + app +
+        ' AND scope = ' + scope + ' AND status = "observed_unmapped"' +
+        (cursor === null ? '' : ' AND source_id > ' + q(cursor)) +
+        ' ORDER BY source_id LIMIT ' + (MAX_CASES + 1) + ';');
+    const boundedRows = rows.slice(0, MAX_CASES);
+    total += boundedRows.length;
+    const possible = boundedRows.filter((row) => id(row.observed_context) === context &&
+      !row.derived_from && !row.superseded_by && !row.contract_ref &&
+      !(row.map_records ?? []).length &&
+      (row.evidence_refs ?? []).some((value) => ACTION.test(id(value))) &&
+      SOURCE.test(row.source_id ?? ''));
+    const actionIds = sorted(new Set(possible.flatMap((row) => (row.evidence_refs ?? [])
+      .map(id).filter((value) => ACTION.test(value)))));
+    if (actionIds.length > MAX_CASES * MAX_EVIDENCE) {
+      throw new Error('Scoped interaction queue exceeds bounded pass');
+    }
+    const [actions] = actionIds.length ? await sql(config,
+      'SELECT id, before, after FROM interaction_occurrence WHERE id IN ' +
+        list(actionIds) + ' LIMIT ' + (actionIds.length + 1) + ';') : [[]];
+    if (actions.length > actionIds.length) throw new Error('Scoped interaction queue is ambiguous');
+    const byAction = new Map(actions.map((row) => [id(row.id), row]));
+    eligible.push(...possible.filter((row) => {
+      const refs = (row.evidence_refs ?? []).map(id);
+      return refs.some((value) => ACTION.test(value) &&
+        (!byAction.has(value) || !refs.includes(id(byAction.get(value).before)) ||
+          !refs.includes(id(byAction.get(value).after))));
+    }).map((row) => row.source_id));
+    if (rows.length <= MAX_CASES) {
+      scannedComplete = true;
+      break;
+    }
+    const next = boundedRows.at(-1)?.source_id;
+    // Duplicate source IDs at a page boundary cannot be advanced safely with
+    // this cursor. Report a partial scan instead of silently skipping a case.
+    if (!SOURCE.test(next ?? '') || (cursor !== null && next <= cursor) ||
+        rows[MAX_CASES]?.source_id <= next) break;
+    cursor = next;
   }
-  const [actions] = actionIds.length ? await sql(config,
-    'SELECT id, before, after FROM interaction_occurrence WHERE id IN ' +
-      list(actionIds) + ' LIMIT ' + (actionIds.length + 1) + ';') : [[]];
-  if (actions.length > actionIds.length) throw new Error('Scoped interaction queue is ambiguous');
-  const byAction = new Map(actions.map((row) => [id(row.id), row]));
-  const eligible = possible.filter((row) => {
-    const refs = (row.evidence_refs ?? []).map(id);
-    return refs.some((value) => ACTION.test(value) &&
-      (!byAction.has(value) || !refs.includes(id(byAction.get(value).before)) ||
-        !refs.includes(id(byAction.get(value).after))));
-  }).map((row) => row.source_id);
-  return { total: rows.length, eligible };
+  return { total, eligible, scannedComplete };
 }
 export async function runEndpointClosureGoal(config, {
   resolveScope = resolveDomainScope, enrich = enrichCaseEndpoints, inspectOnly = false,
@@ -605,7 +624,8 @@ export async function runEndpointClosureGoal(config, {
       scopeId: plan.scopeId, contextId: plan.contextId, allowedOrigin: 'https://' + domain,
       evidenceRoot: config.browser.evidenceRoot };
     const queue = await readEndpointClosureQueue(scopedConfig);
-    const summary = { domain, scanned: queue.total, candidates: queue.eligible.length,
+    const summary = { domain, scanned: queue.total, scannedComplete: queue.scannedComplete,
+      candidates: queue.eligible.length,
       enriched: 0, verified: 0, endpointsAdded: 0, unchanged: 0, blocked: 0, blockers: {} };
     for (const sourceId of queue.eligible) {
       try {
@@ -625,7 +645,8 @@ export async function runEndpointClosureGoal(config, {
     }
     results.push(summary);
   }
-  return { status: results.some((row) => row.blocked) ? 'partial' : 'done',
+  return { status: results.some((row) => row.blocked || !row.scannedComplete) ? 'partial' : 'done',
     mode: inspectOnly ? 'inspect' : 'apply',
     structuralEvidenceOnly: true, results };
 }
+
