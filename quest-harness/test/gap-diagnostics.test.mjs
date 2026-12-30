@@ -6,6 +6,8 @@ const config = { url: 'http://127.0.0.1:8000', namespace: 'quest',
   database: 'fixture', username: 'root', password: 'fixture',
   applicationId: 'fixture', scopeId: 'fixture' };
 const reply = (result) => ({ ok: true, json: async () => [{ status: 'OK', result: [result] }] });
+const rowsReply = (...results) => ({ ok: true, json: async () =>
+  results.map((result) => ({ status: 'OK', result })) });
 
 test('all scoped gap pages produce a complete per-gap diagnostic with finite reasons', async () => {
   const statements = [];
@@ -26,6 +28,10 @@ test('all scoped gap pages produce a complete per-gap diagnostic with finite rea
   ];
   const result = await readGapDiagnostics({ ...config, fetchImpl: async (_url, request) => {
     statements.push(request.body);
+    if (request.body.includes('FROM coverage_case')) return rowsReply([
+      { evidence_refs: ['ui_observation:three'] }], []);
+    if (request.body.includes('FROM supported_by')) return rowsReply([
+      { in: 'claim:three', out: 'ui_observation:three' }]);
     const from = statements.length === 1 ? 0 : statements.length === 2 ? 2 : 4;
     return reply({ number: 5, ...(from === 0 ? { by_kind } : {}),
       gaps: rows.slice(from, from + 2),
@@ -35,6 +41,7 @@ test('all scoped gap pages produce a complete per-gap diagnostic with finite rea
   assert.equal(result.scannedComplete, true);
   assert.equal(result.pagesRead, 3);
   assert.equal(result.items.length, 5);
+  assert.equal(result.items[2].reasonCode, 'candidate_claim_pending');
   assert.equal(result.byKind.reduce((n, row) => n + row.count, 0), 5);
   assert.deepEqual(result.items.map((item) => item.disposition),
     ['mapper_followup', 'evidence_processing', 'review_backlog',
@@ -110,4 +117,24 @@ test('SurrealQL compact omits empty lists for a zero-gap scope', async () => {
     fetchImpl: async () => reply(report) });
   assert.equal(diagnostic.scannedComplete, true);
   assert.deepEqual(diagnostic.items, []);
+});
+
+test('waiting-review gaps identify unlinked claims and unresolved prior decisions', async () => {
+  let calls = 0;
+  const result = await readGapDiagnostics({ ...config, fetchImpl: async (_url, request) => {
+    calls++;
+    if (calls === 1) return reply({ number: 2, by_kind: [
+      { gap: 'waiting for review', number: 2 } ],
+    gaps: [{ gap: 'waiting for review', id: 'claim:one' },
+      { gap: 'waiting for review', id: 'claim:two' }] });
+    assert.match(request.body, /FROM coverage_case/);
+    return rowsReply([], [
+      { subject: 'claim:two', outcome: 'inconclusive' },
+    ]);
+  } });
+  assert.equal(calls, 2);
+  assert.deepEqual(result.items.map((item) => item.reasonCode),
+    ['claim_not_case_linked', 'prior_review_unresolved']);
+  assert.deepEqual(result.items.map((item) => item.disposition),
+    ['evidence_processing', 'review_blocked']);
 });
