@@ -245,7 +245,8 @@ test('domain-only goal bootstraps from browser evidence and then maps its discov
       assert.equal(domain, 'fixture.example');
       return { applicationId: 'disc_fixture', contextId: 'disc_fixture', scopeId: 'disc_fixture' };
     },
-    readInventory: inventoryReader, mapperExtensionsForJob });
+    readInventory: inventoryReader, mapperExtensionsForJob,
+    browserPreflight: async () => ({ status: 'ready', blockers: [], limitations: [] }) });
   assert.equal(result.status, 'done');
   assert.match(result.runId, /^quest_[a-f0-9]{24}$/);
   assert.equal(result.inventories[0].inventory.cases[0].status, 'observed_unmapped');
@@ -391,4 +392,22 @@ test('root delegates optional proxy collection to a separate bounded child', asy
   } finally {
     await harness.close(context);
   }
+});
+
+test('goal blocks before Pi initialization when the Interceptor context is absent', async () => {
+  let initialized = false;
+  await assert.rejects(runMappingGoal({
+    domains: ['fixture.example'], browser: { interceptor: {}, evidenceRoot: '/tmp/quest-fixture' },
+    surreal: {},
+  }, {
+    browserPreflight: async () => ({ status: 'blocked', blockers: [{
+      code: 'no_connected_context', detail: 'Interceptor has no connected Chromium context',
+    }], limitations: [{ code: 'idle_cdp_not_configured' }] }),
+    resolveScope: async () => { initialized = true; throw new Error('Should not resolve scope'); },
+  }), (error) => {
+    assert.equal(error.name, 'BrowserReadinessError');
+    assert.equal(error.report.blockers[0].code, 'no_connected_context');
+    return true;
+  });
+  assert.equal(initialized, false);
 });
